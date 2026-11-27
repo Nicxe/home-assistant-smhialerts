@@ -503,10 +503,12 @@ class SmhiAlertCard extends LitElement {
     }
   }
 
-  _handleIconError(e, fallbackPath) {
+  _handleIconError(e, filename) {
     const img = e.target;
-    if (img && img.src !== fallbackPath) {
-      img.src = fallbackPath;
+    if (!img) return;
+    const fallbackUrl = new URL(`/local/smhi_alerts/${filename}`, img.baseURI).href;
+    if (img.src !== fallbackUrl) {
+      img.src = fallbackUrl;
     }
   }
 
@@ -514,21 +516,21 @@ class SmhiAlertCard extends LitElement {
     if (item.code === 'MESSAGE') {
       const event = item.event.trim().toLowerCase();
       if (event === 'brandrisk' || event === 'fire risk') {
-        return html`<img class="icon" src="${fireIcon}" alt="fire risk" @error=${(e) => this._handleIconError(e, '/local/fire.svg')} />`;
+        return html`<img class="icon" src="${fireIcon}" alt="fire risk" @error=${(e) => this._handleIconError(e, 'fire.svg')} />`;
       } else if (event === 'risk för vattenbrist' || event === 'risk for water shortage') {
-        return html`<img class="icon" src="${waterShortageIcon}" alt="water shortage" @error=${(e) => this._handleIconError(e, '/local/waterShortage.svg')} />`;
+        return html`<img class="icon" src="${waterShortageIcon}" alt="water shortage" @error=${(e) => this._handleIconError(e, 'waterShortage.svg')} />`;
       } else if (event === 'höga temperaturer' || event === 'high temperatures') {
-        return html`<img class="icon" src="${temperatureIcon}" alt="high temperatures" @error=${(e) => this._handleIconError(e, '/local/temperature.svg')} />`;
+        return html`<img class="icon" src="${temperatureIcon}" alt="high temperatures" @error=${(e) => this._handleIconError(e, 'temperature.svg')} />`;
       }
       return html`<ha-icon class="icon" icon="mdi:message-alert-outline" aria-hidden="true"></ha-icon>`;
     }
     switch (item.code) {
       case 'YELLOW':
-        return html`<img class="icon" src="${yellowWarningIcon}" alt="yellow warning" @error=${(e) => this._handleIconError(e, '/local/yellowWarning.svg')} />`;
+        return html`<img class="icon" src="${yellowWarningIcon}" alt="yellow warning" @error=${(e) => this._handleIconError(e, 'yellowWarning.svg')} />`;
       case 'ORANGE':
-        return html`<img class="icon" src="${orangeWarningIcon}" alt="orange warning" @error=${(e) => this._handleIconError(e, '/local/orangeWarning.svg')} />`;
+        return html`<img class="icon" src="${orangeWarningIcon}" alt="orange warning" @error=${(e) => this._handleIconError(e, 'orangeWarning.svg')} />`;
       case 'RED':
-        return html`<img class="icon" src="${redWarningIcon}" alt="red warning" @error=${(e) => this._handleIconError(e, '/local/redWarning.svg')} />`;
+        return html`<img class="icon" src="${redWarningIcon}" alt="red warning" @error=${(e) => this._handleIconError(e, 'redWarning.svg')} />`;
       default:
         return html`<ha-icon class="icon" icon="mdi:alert-circle-outline" aria-hidden="true"></ha-icon>`;
     }

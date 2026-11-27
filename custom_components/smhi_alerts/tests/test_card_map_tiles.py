@@ -49,7 +49,8 @@ async def test_frontend_refreshes_card_after_integration_reload(monkeypatch) -> 
     async def _fake_sync(_hass):
         calls.append("sync")
 
-    async def _fake_ensure(_hass):
+    async def _fake_ensure(_hass, cache_key):
+        assert cache_key == "3.3.0-new"
         calls.append("resource")
         return True
 
