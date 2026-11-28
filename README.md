@@ -24,12 +24,13 @@ You can also add the repository manually in HACS as type **Integration**.
 ### Dashboard card installation
 All seven cards are bundled with this integration and use the same resource.
 
-When the integration starts, it automatically:
-- syncs the bundled card to `config/www/smhi-alert-card.js`
-- syncs required sidecar assets (icons) to `config/www/`
-- creates or updates a Lovelace `module` resource at `/local/smhi-alert-card.js?v=...` for cache-busting
+When the integration starts, it copies `smhi-alert-card.js` and its six SVG icons to
+`config/www/smhi_alerts/`. For dashboards with UI-managed resources, it registers
+the versioned JavaScript module at `/local/smhi_alerts/smhi-alert-card.js?v=...`
+and updates the previous resource URL on upgrade.
 
-If you have just installed or updated, reload the browser once to ensure the latest card resource is loaded.
+After installing or updating, refresh the browser. If you manage resources in YAML
+or have old copies directly in `config/www/`, see the [migration guide](./MIGRATION.md).
 
 ## Card usage
 1. Open your dashboard.
@@ -61,9 +62,9 @@ Both a custom tile URL and its attribution must be provided together. You can le
 ### Manual fallback (if needed)
 Normally no manual Lovelace resource setup is required.
 
-If your dashboard does not load the card automatically, add this resource manually:
-- URL: `/local/smhi-alert-card.js`
-- Type: `JavaScript Module`
+If your dashboard does not load the card automatically, check its resources for
+`/local/smhi_alerts/smhi-alert-card.js`. Update the existing SMHI resource if it
+uses an older URL, or add this URL as a **JavaScript Module** if the entry is missing.
 
 ## Configuration
 To add the integration, use this button:
