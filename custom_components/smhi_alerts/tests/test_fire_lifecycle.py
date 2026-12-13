@@ -6,7 +6,7 @@ from unittest.mock import AsyncMock, patch
 from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.update_coordinator import UpdateFailed
 import pytest
-from pytest_homeassistant_custom_component.common import MockConfigEntry
+from pytest_homeassistant.common import MockConfigEntry
 
 from custom_components.smhi_alerts import _fire_risk_settings
 from custom_components.smhi_alerts.const import (

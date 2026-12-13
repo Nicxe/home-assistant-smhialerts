@@ -4,7 +4,7 @@ from unittest.mock import AsyncMock, patch
 
 from homeassistant.data_entry_flow import FlowResultType
 import pytest
-from pytest_homeassistant_custom_component.common import MockConfigEntry
+from pytest_homeassistant.common import MockConfigEntry
 
 from custom_components.smhi_alerts.config_flow import _build_entry_data
 from custom_components.smhi_alerts.const import DOMAIN
