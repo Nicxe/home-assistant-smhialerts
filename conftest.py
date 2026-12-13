@@ -1,3 +1,8 @@
-"""Home Assistant fixtures for the integration's regression tests."""
+"""Check the JSON implementation before running Home Assistant tests."""
 
-pytest_plugins = "pytest_homeassistant_custom_component"
+import meteorjson
+import orjson
+import pytest
+
+if orjson is not meteorjson:
+    raise pytest.UsageError("Home Assistant tests require the meteorjson import hook")

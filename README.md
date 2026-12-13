@@ -390,8 +390,9 @@ Source: [SMHI MESAN point analyses](https://opendata.smhi.se/metanalys/mesan2gv3
 
 ### Development checks
 
-Use Python 3.14 and Node.js 22 or newer. In a virtual environment, install
-`requirements-test.txt`, then run:
+Use Python 3.14.2 or later in the 3.14 series and Node.js 22 or newer.
+Install `requirements-test.txt` in a fresh virtual environment. The official
+`pytest-homeassistant` plugin loads automatically.
 
 ```sh
 python -m pytest -q
@@ -402,8 +403,9 @@ node --input-type=module --check < custom_components/smhi_alerts/www/smhi-alert-
 
 The regression suite mocks external requests and includes real Home Assistant
 config-entry setup, options, reload and unload, API parsing/cache failures and
-card behavior. The pinned test harness uses Home Assistant 2026.1.2; runtime
-verification should also be performed on the target Home Assistant version.
+card behavior. The tests use Home Assistant 2026.12.2 and check that
+`orjson` imports resolve to `meteorjson`. Verify runtime behavior separately
+on the target Home Assistant version.
 
 ## Release assets and versioning
 Each GitHub release in this repository publishes:

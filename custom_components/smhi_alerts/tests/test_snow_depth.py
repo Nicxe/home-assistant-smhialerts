@@ -9,7 +9,7 @@ from unittest.mock import patch
 from aiohttp import ClientError
 from homeassistant.helpers.update_coordinator import UpdateFailed
 import pytest
-from pytest_homeassistant_custom_component.common import MockConfigEntry
+from pytest_homeassistant.common import MockConfigEntry
 
 from custom_components.smhi_alerts.snow_depth import (
     SNOW_DEPTH_MAX_AGE,
