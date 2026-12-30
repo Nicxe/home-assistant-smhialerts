@@ -1,3 +1,5 @@
 # Match the reproducible local Home Assistant test harness.
 pytest-homeassistant==2026.12.2
+# Match the version used by the Home Assistant test fixture for adapter recovery.
+habluetooth==7.2.1
 ruff==0.15.12

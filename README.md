@@ -48,6 +48,18 @@ Manual card types:
 - `custom:smhi-precipitation-card` — precipitation probability and amounts for complete source intervals
 - `custom:smhi-analysis-card` — past precipitation and snow amount changes from SMHI weather analysis
 
+### Warning card actions
+
+Older `call-service` actions keep their `service_data`. Use either `data` or
+`service_data` and specify the intended target. Home Assistant handles service
+confirmation. Review previously inactive `perform-action` settings in the editor
+before enabling them. For YAML, review **all three gestures** before setting
+`actions_reviewed: true`. Review again after any manual change to the YAML.
+An empty `target: {}` leaves the destination in the service data intact.
+Conflicting destinations are rejected. A saved empty gesture (`{}`) opens
+more info. An omitted hold or double-tap action inherits the tap action.
+Set `action: none` to disable a gesture.
+
 ### Map configuration
 Enable **Show map (geometry)** in the card editor to display the affected warning area. The integration option **Include geometry (map polygons)** must also be enabled for the selected SMHI Alerts entry.
 
