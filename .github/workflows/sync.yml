@@ -1,0 +1,37 @@
+name: Fast-forward after publication
+
+on:
+  workflow_call:
+
+permissions:
+  contents: write
+
+jobs:
+  sync:
+    if: github.event_name == 'release' && github.event.action == 'published'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          fetch-depth: 0
+      - name: Fast-forward to the published revision
+        shell: bash
+        env:
+          SOURCE: ${{ github.event.release.target_commitish }}
+        run: |
+          case "$SOURCE" in
+            main) target=beta ;;
+            beta) target=dev ;;
+            *) exit 1 ;;
+          esac
+
+          if [[ "$(git rev-parse "refs/remotes/origin/$SOURCE")" != "$GITHUB_SHA" ||
+                "$(git rev-parse "$GITHUB_REF^{commit}")" != "$GITHUB_SHA" ]]; then
+            echo "::error::Release tag or source branch moved. Review the release before syncing."
+            exit 1
+          fi
+          if ! git merge-base --is-ancestor "refs/remotes/origin/$target" "$GITHUB_SHA"; then
+            echo "::error::$target has its own history. Review a merge from $SOURCE into $target."
+            exit 1
+          fi
+          git push origin "$GITHUB_SHA:refs/heads/$target"

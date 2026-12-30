@@ -1,5 +1,6 @@
 from collections.abc import Mapping
 import math
+from uuid import uuid4
 
 from aiohttp import ClientError, ClientTimeout
 from homeassistant import config_entries
@@ -18,6 +19,7 @@ from .const import (
     CONF_DISTRICT,
     CONF_EXCLUDE_SEA,
     CONF_EXCLUDED_MESSAGE_TYPES,
+    CONF_EXPOSE_COORDINATES,
     CONF_FIRE_RISK_ENABLED,
     CONF_FIRE_RISK_LOCATION,
     CONF_INCLUDE_GEOMETRY,
@@ -62,6 +64,8 @@ from .const import (
     LANGUAGE_OPTIONS,
     MESSAGE_EVENT_CATEGORIES,
 )
+from .http_utils import async_read_json, check_limit, check_response
+from .identity import default_title, generated_title, point_key
 
 
 def _build_message_multiselect_options() -> dict[str, str]:
@@ -238,6 +242,7 @@ def _build_entry_data(user_input, default_latitude, default_longitude):
         return data
 
     location = _location_from_input(user_input, default_latitude, default_longitude)
+    data[CONF_EXPOSE_COORDINATES] = user_input.get(CONF_EXPOSE_COORDINATES) is True
     data[CONF_LOCATION] = location
     data[CONF_LATITUDE] = location["latitude"]
     data[CONF_LONGITUDE] = location["longitude"]
@@ -251,14 +256,24 @@ async def _async_get_district_options(hass):
     try:
         session = aiohttp_client.async_get_clientsession(hass)
         timeout = ClientTimeout(total=10)
+        check_limit(session, "District catalogue", dt_util.utcnow())
         async with session.get(AREAS_URL, timeout=timeout) as resp:
-            if resp.status == 200:
-                areas = await resp.json()
+            check_response(session, "District catalogue", resp, dt_util.utcnow(), 300)
+            areas = await async_read_json(resp)
+            if isinstance(areas, list):
                 for area in areas:
+                    if (
+                        not isinstance(area, dict)
+                        or not str(area.get("id")).isascii()
+                        or not str(area.get("id")).isdigit()
+                    ):
+                        continue
                     area_id = str(area.get("id"))
                     label = area.get("sv") or area.get("en") or area_id
+                    if not isinstance(label, str):
+                        continue
                     district_options.append({"label": label, "value": area_id})
-    except Exception:
+    except (TimeoutError, ClientError, ValueError, UpdateFailed):
         district_options = []
 
     if not district_options:
@@ -397,6 +412,14 @@ class SmhiAlertsConfigFlow(
         self._pending_entry_title: str | None = None
         self._pending_entry_data: dict | None = None
 
+    def _point_exists(self, data):
+        """Check effective options as well as entries with older unique IDs."""
+        key = point_key(data)
+        return key is not None and any(
+            key == point_key({**entry.data, **entry.options})
+            for entry in self._async_current_entries()
+        )
+
     def _show_reload_notice_step(self, *, title: str, data: dict):
         """Store entry payload and show final reload notice step."""
         self._pending_entry_title = title
@@ -417,16 +440,15 @@ class SmhiAlertsConfigFlow(
         data = self._pending_entry_data
         self._pending_entry_title = None
         self._pending_entry_data = None
+        if self._point_exists(data):
+            return self.async_abort(reason="already_configured")
         return self.async_create_entry(title=title, data=data)
 
     async def _async_finish_reconfigure(self, new_data):
         entry = self.hass.config_entries.async_get_entry(self.context.get("entry_id"))
         if entry is None:
             return self.async_abort(reason="entry_not_found")
-        if new_data[CONF_MODE] == "district":
-            new_title = f"SMHI Alert ({DISTRICTS.get(new_data[CONF_DISTRICT], new_data[CONF_DISTRICT])})"
-        else:
-            new_title = f"SMHI Alert ({round(new_data[CONF_LATITUDE], 4)},{round(new_data[CONF_LONGITUDE], 4)} @ {new_data[CONF_RADIUS_KM]}km)"
+        new_title = default_title(new_data) if generated_title(entry) else entry.title
         new_options = dict(new_data)
         new_options.pop(CONF_EXCLUDED_MESSAGE_TYPES, None)
         return self.async_update_reload_and_abort(
@@ -545,6 +567,13 @@ class SmhiAlertsConfigFlow(
                 vol.Required(
                     CONF_INCLUDE_GEOMETRY, default=current_include_geometry
                 ): cv.boolean,
+                vol.Optional(
+                    CONF_EXPOSE_COORDINATES,
+                    default=entry.options.get(
+                        CONF_EXPOSE_COORDINATES,
+                        entry.data.get(CONF_EXPOSE_COORDINATES, False),
+                    ),
+                ): cv.boolean,
                 vol.Required(CONF_EXCLUDE_SEA, default=current_exclude_sea): cv.boolean,
                 vol.Optional(
                     CONF_MESSAGE_TYPES,
@@ -582,14 +611,10 @@ class SmhiAlertsConfigFlow(
                 self._abort_if_unique_id_configured()
                 title = f"SMHI Alert ({DISTRICTS.get(district, district)})"
             else:
-                lat = entry_data[CONF_LATITUDE]
-                lon = entry_data[CONF_LONGITUDE]
-                radius = entry_data[CONF_RADIUS_KM]
-                await self.async_set_unique_id(
-                    f"coord:{round(lat, 4)},{round(lon, 4)}:{radius}:{language}"
-                )
-                self._abort_if_unique_id_configured()
-                title = f"SMHI Alert ({round(lat, 4)},{round(lon, 4)} @ {radius}km)"
+                if self._point_exists(entry_data):
+                    return self.async_abort(reason="already_configured")
+                await self.async_set_unique_id(uuid4().hex)
+                title = default_title(entry_data)
             if _needs_snow_depth_selection(user_input):
                 self._pending_entry_title = title
                 return await self._async_start_snow_depth_selection(
@@ -654,6 +679,7 @@ class SmhiAlertsConfigFlow(
                 vol.Required(
                     CONF_INCLUDE_GEOMETRY, default=DEFAULT_INCLUDE_GEOMETRY
                 ): cv.boolean,
+                vol.Optional(CONF_EXPOSE_COORDINATES, default=False): cv.boolean,
                 vol.Required(CONF_EXCLUDE_SEA, default=DEFAULT_EXCLUDE_SEA): cv.boolean,
                 vol.Optional(
                     CONF_MESSAGE_TYPES,
@@ -799,6 +825,13 @@ class SmhiAlertsOptionsFlowHandler(SnowDepthSelectionMixin, config_entries.Optio
                         self.config_entry.data.get(
                             CONF_INCLUDE_GEOMETRY, DEFAULT_INCLUDE_GEOMETRY
                         ),
+                    ),
+                ): cv.boolean,
+                vol.Optional(
+                    CONF_EXPOSE_COORDINATES,
+                    default=self.config_entry.options.get(
+                        CONF_EXPOSE_COORDINATES,
+                        self.config_entry.data.get(CONF_EXPOSE_COORDINATES, False),
                     ),
                 ): cv.boolean,
                 vol.Optional(

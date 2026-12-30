@@ -14,6 +14,7 @@ from homeassistant.helpers.event import async_track_point_in_utc_time
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 from homeassistant.util import dt as dt_util
 
+from .http_utils import async_read_json, check_limit, check_response
 from .snow import _grid_point, _timestamp
 
 _LOGGER = logging.getLogger(__name__)
@@ -145,7 +146,6 @@ class SmhiMesanClient:
             f"/lat/{latitude:.6f}/data.json?parameters={','.join(MESAN_PARAMETERS)}"
         )
         self._payload: dict[str, Any] | None = None
-        self._retry_at: datetime | None = None
         self._lock = asyncio.Lock()
 
     def parse_cached(self, now: datetime) -> MesanData:
@@ -154,8 +154,6 @@ class SmhiMesanClient:
 
     async def async_get_analysis(self, now: datetime) -> MesanData:
         async with self._lock:
-            if self._retry_at is not None and now < self._retry_at:
-                raise UpdateFailed("Weather analysis API rate limit is still active")
             if self._payload is not None:
                 latest = await self._async_get_json(MESAN_CREATED_TIME_URL, now)
                 latest_created = _timestamp(latest.get("createdTime"))
@@ -181,31 +179,27 @@ class SmhiMesanClient:
 
     async def _async_get_json(self, url: str, now: datetime) -> dict[str, Any]:
         try:
+            check_limit(self._session, "Weather analysis", now)
             async with self._session.get(
                 url,
                 timeout=ClientTimeout(total=20),
                 headers={"Accept": "application/json"},
             ) as response:
-                if response.status == 429:
-                    # Respect Retry-After using the established SNOW transport policy.
-                    from .snow import SmhiSnowClient
-
-                    self._retry_at = SmhiSnowClient._retry_time(
-                        response.headers.get("Retry-After"), now
-                    )
-                    raise UpdateFailed("Weather analysis API rate limit exceeded")
-                if response.status != 200:
-                    raise UpdateFailed(
-                        f"Weather analysis API returned HTTP {response.status}"
-                    )
-                payload = await response.json()
-        except TimeoutError as err:
-            raise UpdateFailed("Timed out fetching weather analysis") from err
-        except ClientError as err:
+                check_response(
+                    self._session,
+                    "Weather analysis",
+                    response,
+                    now,
+                    MESAN_UPDATE_INTERVAL.total_seconds(),
+                )
+                payload = await async_read_json(response)
+        except TimeoutError:
+            raise UpdateFailed("Timed out fetching weather analysis") from None
+        except ClientError:
             # Do not expose a request URL containing the chosen coordinates.
-            raise UpdateFailed("Unable to fetch weather analysis") from err
-        except ValueError as err:
-            raise UpdateFailed("Invalid weather analysis JSON response") from err
+            raise UpdateFailed("Unable to fetch weather analysis") from None
+        except ValueError:
+            raise UpdateFailed("Invalid weather analysis JSON response") from None
         if not isinstance(payload, dict):
             raise UpdateFailed("Invalid weather analysis response")
         return payload

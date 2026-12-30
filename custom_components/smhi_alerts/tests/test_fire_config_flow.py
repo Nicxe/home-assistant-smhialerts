@@ -269,3 +269,72 @@ def test_translations_cover_every_fire_class_and_canonical_english():
             assert CONF_FIRE_RISK_ENABLED in form["data"]
             assert CONF_FIRE_RISK_LOCATION in form["data_description"]
             assert "invalid_fire_risk_location" in translation[section]["error"]
+
+
+async def test_coordinate_privacy_and_duplicate_detection(hass):
+    """Use a private identifier, still reject the same effective point."""
+    settings = {
+        **WARNING_OPTIONS,
+        CONF_MODE: "coordinate",
+        CONF_LOCATION: POINT,
+        CONF_RADIUS_KM: 10,
+    }
+
+    async def start():
+        result = await hass.config_entries.flow.async_init(
+            DOMAIN, context={"source": config_entries.SOURCE_USER}
+        )
+        assert result["data_schema"]({})["expose_coordinates"] is False
+        return await hass.config_entries.flow.async_configure(
+            result["flow_id"], settings
+        )
+
+    pending = await start()
+    result = await hass.config_entries.flow.async_configure(pending["flow_id"], {})
+    await hass.async_block_till_done()
+    entry = result["result"]
+    assert entry.data["expose_coordinates"] is False
+    assert "57.7" not in entry.title and "57.7" not in entry.unique_id
+    duplicate = await start()
+    assert duplicate["reason"] == "already_configured"
+    options = await hass.config_entries.options.async_init(entry.entry_id)
+    await hass.config_entries.options.async_configure(
+        options["flow_id"], {**settings, "expose_coordinates": True}
+    )
+    await hass.async_block_till_done()
+    assert entry.options["expose_coordinates"] is True
+    assert entry.options[CONF_LOCATION] == POINT
+    assert "expose_coordinates" not in _build_entry_data(
+        {**WARNING_OPTIONS, "expose_coordinates": True}, 58, 12
+    )
+
+
+async def test_reconfigure_keeps_private_alias(hass):
+    entry = MockConfigEntry(
+        domain=DOMAIN, title="Sommarstuga", version=4, data=WARNING_OPTIONS
+    )
+    entry.add_to_hass(hass)
+    form = await hass.config_entries.flow.async_init(
+        DOMAIN,
+        context={
+            "source": config_entries.SOURCE_RECONFIGURE,
+            "entry_id": entry.entry_id,
+        },
+    )
+    with patch.object(
+        hass.config_entries, "async_reload", new=AsyncMock(return_value=True)
+    ):
+        result = await hass.config_entries.flow.async_configure(
+            form["flow_id"],
+            {
+                **WARNING_OPTIONS,
+                CONF_MODE: "coordinate",
+                CONF_LOCATION: POINT,
+                CONF_RADIUS_KM: 10,
+                "expose_coordinates": True,
+            },
+        )
+        await hass.async_block_till_done()
+    assert result["reason"] == "reconfigured_successful"
+    assert entry.title == "Sommarstuga"
+    assert entry.options["expose_coordinates"] is True

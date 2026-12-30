@@ -27,7 +27,8 @@
                     "precipitation_enabled": "Enable local precipitation forecasts",
                     "precipitation_location": "Precipitation forecast location (map)",
                     "analysis_enabled": "Enable local weather analysis",
-                    "analysis_location": "Weather analysis location (map)"
+                    "analysis_location": "Weather analysis location (map)",
+                    "expose_coordinates": "Expose the exact warning location in sensor attributes"
                 },
                 "data_description": {
                     "mode": "Choose to filter by administrative district or by a coordinate + radius.",
@@ -38,19 +39,20 @@
                     "include_geometry": "Attach GeoJSON geometry for each warning area to the sensor attributes so UI cards can draw the affected area. This can increase entity state size.",
                     "message_types": "Choose which message categories to include when Show messages is enabled.",
                     "fire_risk_enabled": "Create separate sensors for forest fire risk, grass fire risk and forest fuel drying, with daily forecasts. These forecasts do not affect issued warning counts and do not indicate whether a fire ban applies.",
-                    "fire_risk_location": "Choose or confirm the exact forecast point, also when warnings use a district. The initial suggestion is your Home Assistant home location. SMHI provides this product for land and inland waters in Sweden; other points can have no data. The warning radius does not apply.",
+                    "fire_risk_location": "Choose or confirm the exact forecast point, also when warnings use a district. The initial suggestion is your Home Assistant home location. SMHI provides this product for land and inland waters in Sweden; other points can have no data. The warning radius does not apply. When enabled, this sends the point to SMHI with six decimal places. The sensor may show the SMHI grid point.",
                     "thunder_probability_enabled": "Show thunderstorm probability at the next forecast time and the forecast for the coming 48 hours. This is a local forecast, not an issued warning.",
-                    "thunder_probability_location": "Choose or confirm the exact forecast point. The initial suggestion is your Home Assistant home location. This point is independent of the warning filter and fire risk location; the warning radius does not apply. Points outside SMHI’s forecast area can have no data.",
+                    "thunder_probability_location": "Choose or confirm the exact forecast point. The initial suggestion is your Home Assistant home location. This point is independent of the warning filter and fire risk location; the warning radius does not apply. Points outside SMHI’s forecast area can have no data. When enabled, this sends the point to SMHI with six decimal places. The sensor may show the SMHI grid point.",
                     "winter_enabled": "Show precipitation type, frozen precipitation probability and temperature at the next forecast time, with a forecast for the coming 48 hours. These are local forecasts, not snow depth, road conditions or issued warnings.",
-                    "winter_location": "Choose or confirm the exact forecast point. The initial suggestion is your Home Assistant home location. This point is independent of the warning filter and other local forecasts; the warning radius does not apply. Points outside SMHI’s forecast area can have no data.",
-                    "snow_depth_enabled": "Add snow depth measured at a station you choose in the next step. The station can be far from home and does not describe snow depth at your exact location. No station is selected automatically.",
+                    "winter_location": "Choose or confirm the exact forecast point. The initial suggestion is your Home Assistant home location. This point is independent of the warning filter and other local forecasts; the warning radius does not apply. Points outside SMHI’s forecast area can have no data. When enabled, this sends the point to SMHI with six decimal places. The sensor may show the SMHI grid point.",
+                    "snow_depth_enabled": "Add snow depth measured at a station you choose in the next step. The station can be far from home and does not describe snow depth at your exact location. No station is selected automatically. The station selection is sent to SMHI. Distance from home is calculated locally.",
                     "snow_depth_change_station": "Open the station list to change or confirm the station and observation source. Other settings can be saved without checking this box.",
                     "wind_enabled": "Show the next wind gust forecast and the highest forecast value in the next 24 hours. This is a local forecast, not an issued warning.",
                     "precipitation_enabled": "Show the probability of at least 0.1 mm precipitation and expected precipitation for each entire SMHI interval. Intervals can have different lengths.",
                     "analysis_enabled": "Show SMHI analysed precipitation and snow amount change in the latest analysed hour, with up to 24 hours of history. This describes past weather, not measured snow depth or a forecast.",
-                    "wind_location": "Choose or confirm the location. This point is independent of the warning filter and other data sources. Points outside SMHI coverage can have no data.",
-                    "precipitation_location": "Choose or confirm the location. This point is independent of the warning filter and other data sources. Points outside SMHI coverage can have no data.",
-                    "analysis_location": "Choose or confirm the location. This point is independent of the warning filter and other data sources. Points outside SMHI coverage can have no data."
+                    "wind_location": "Choose or confirm the location. This point is independent of the warning filter and other data sources. Points outside SMHI coverage can have no data. When enabled, this sends the point to SMHI with six decimal places. The sensor may show the SMHI grid point.",
+                    "precipitation_location": "Choose or confirm the location. This point is independent of the warning filter and other data sources. Points outside SMHI coverage can have no data. When enabled, this sends the point to SMHI with six decimal places. The sensor may show the SMHI grid point.",
+                    "analysis_location": "Choose or confirm the location. This point is independent of the warning filter and other data sources. Points outside SMHI coverage can have no data. When enabled, this sends the point to SMHI with six decimal places. The sensor may show the SMHI grid point.",
+                    "expose_coordinates": "Coordinate mode only. Off by default. Enable only for templates that need filter_latitude and filter_longitude. Anyone with access to the sensor can read these values. Warnings are filtered locally."
                 }
             },
             "reconfigure": {
@@ -79,7 +81,8 @@
                     "precipitation_enabled": "Enable local precipitation forecasts",
                     "precipitation_location": "Precipitation forecast location (map)",
                     "analysis_enabled": "Enable local weather analysis",
-                    "analysis_location": "Weather analysis location (map)"
+                    "analysis_location": "Weather analysis location (map)",
+                    "expose_coordinates": "Expose the exact warning location in sensor attributes"
                 },
                 "data_description": {
                     "mode": "Choose to filter by administrative district or by a coordinate + radius.",
@@ -90,19 +93,20 @@
                     "include_geometry": "Attach GeoJSON geometry for each warning area to the sensor attributes so UI cards can draw the affected area. This can increase entity state size.",
                     "message_types": "Choose which message categories to include when Show messages is enabled.",
                     "fire_risk_enabled": "Create separate sensors for forest fire risk, grass fire risk and forest fuel drying, with daily forecasts. These forecasts do not affect issued warning counts and do not indicate whether a fire ban applies.",
-                    "fire_risk_location": "Choose or confirm the exact forecast point, also when warnings use a district. The initial suggestion is your Home Assistant home location. SMHI provides this product for land and inland waters in Sweden; other points can have no data. The warning radius does not apply.",
+                    "fire_risk_location": "Choose or confirm the exact forecast point, also when warnings use a district. The initial suggestion is your Home Assistant home location. SMHI provides this product for land and inland waters in Sweden; other points can have no data. The warning radius does not apply. When enabled, this sends the point to SMHI with six decimal places. The sensor may show the SMHI grid point.",
                     "thunder_probability_enabled": "Show thunderstorm probability at the next forecast time and the forecast for the coming 48 hours. This is a local forecast, not an issued warning.",
-                    "thunder_probability_location": "Choose or confirm the exact forecast point. The initial suggestion is your Home Assistant home location. This point is independent of the warning filter and fire risk location; the warning radius does not apply. Points outside SMHI’s forecast area can have no data.",
+                    "thunder_probability_location": "Choose or confirm the exact forecast point. The initial suggestion is your Home Assistant home location. This point is independent of the warning filter and fire risk location; the warning radius does not apply. Points outside SMHI’s forecast area can have no data. When enabled, this sends the point to SMHI with six decimal places. The sensor may show the SMHI grid point.",
                     "winter_enabled": "Show precipitation type, frozen precipitation probability and temperature at the next forecast time, with a forecast for the coming 48 hours. These are local forecasts, not snow depth, road conditions or issued warnings.",
-                    "winter_location": "Choose or confirm the exact forecast point. The initial suggestion is your Home Assistant home location. This point is independent of the warning filter and other local forecasts; the warning radius does not apply. Points outside SMHI’s forecast area can have no data.",
-                    "snow_depth_enabled": "Add snow depth measured at a station you choose in the next step. The station can be far from home and does not describe snow depth at your exact location. No station is selected automatically.",
+                    "winter_location": "Choose or confirm the exact forecast point. The initial suggestion is your Home Assistant home location. This point is independent of the warning filter and other local forecasts; the warning radius does not apply. Points outside SMHI’s forecast area can have no data. When enabled, this sends the point to SMHI with six decimal places. The sensor may show the SMHI grid point.",
+                    "snow_depth_enabled": "Add snow depth measured at a station you choose in the next step. The station can be far from home and does not describe snow depth at your exact location. No station is selected automatically. The station selection is sent to SMHI. Distance from home is calculated locally.",
                     "snow_depth_change_station": "Open the station list to change or confirm the station and observation source. Other settings can be saved without checking this box.",
                     "wind_enabled": "Show the next wind gust forecast and the highest forecast value in the next 24 hours. This is a local forecast, not an issued warning.",
                     "precipitation_enabled": "Show the probability of at least 0.1 mm precipitation and expected precipitation for each entire SMHI interval. Intervals can have different lengths.",
                     "analysis_enabled": "Show SMHI analysed precipitation and snow amount change in the latest analysed hour, with up to 24 hours of history. This describes past weather, not measured snow depth or a forecast.",
-                    "wind_location": "Choose or confirm the location. This point is independent of the warning filter and other data sources. Points outside SMHI coverage can have no data.",
-                    "precipitation_location": "Choose or confirm the location. This point is independent of the warning filter and other data sources. Points outside SMHI coverage can have no data.",
-                    "analysis_location": "Choose or confirm the location. This point is independent of the warning filter and other data sources. Points outside SMHI coverage can have no data."
+                    "wind_location": "Choose or confirm the location. This point is independent of the warning filter and other data sources. Points outside SMHI coverage can have no data. When enabled, this sends the point to SMHI with six decimal places. The sensor may show the SMHI grid point.",
+                    "precipitation_location": "Choose or confirm the location. This point is independent of the warning filter and other data sources. Points outside SMHI coverage can have no data. When enabled, this sends the point to SMHI with six decimal places. The sensor may show the SMHI grid point.",
+                    "analysis_location": "Choose or confirm the location. This point is independent of the warning filter and other data sources. Points outside SMHI coverage can have no data. When enabled, this sends the point to SMHI with six decimal places. The sensor may show the SMHI grid point.",
+                    "expose_coordinates": "Coordinate mode only. Off by default. Enable only for templates that need filter_latitude and filter_longitude. Anyone with access to the sensor can read these values. Warnings are filtered locally."
                 }
             },
             "reload_notice": {
@@ -166,7 +170,8 @@
                     "precipitation_enabled": "Enable local precipitation forecasts",
                     "precipitation_location": "Precipitation forecast location (map)",
                     "analysis_enabled": "Enable local weather analysis",
-                    "analysis_location": "Weather analysis location (map)"
+                    "analysis_location": "Weather analysis location (map)",
+                    "expose_coordinates": "Expose the exact warning location in sensor attributes"
                 },
                 "data_description": {
                     "mode": "Choose to filter by administrative district or by a coordinate + radius.",
@@ -177,19 +182,20 @@
                     "include_geometry": "Attach GeoJSON geometry for each warning area to the sensor attributes so UI cards can draw the affected area. This can increase entity state size.",
                     "message_types": "Choose which message categories to include when Show messages is enabled.",
                     "fire_risk_enabled": "Create separate sensors for forest fire risk, grass fire risk and forest fuel drying, with daily forecasts. These forecasts do not affect issued warning counts and do not indicate whether a fire ban applies.",
-                    "fire_risk_location": "Choose or confirm the exact forecast point, also when warnings use a district. The initial suggestion is your Home Assistant home location. SMHI provides this product for land and inland waters in Sweden; other points can have no data. The warning radius does not apply.",
+                    "fire_risk_location": "Choose or confirm the exact forecast point, also when warnings use a district. The initial suggestion is your Home Assistant home location. SMHI provides this product for land and inland waters in Sweden; other points can have no data. The warning radius does not apply. When enabled, this sends the point to SMHI with six decimal places. The sensor may show the SMHI grid point.",
                     "thunder_probability_enabled": "Show thunderstorm probability at the next forecast time and the forecast for the coming 48 hours. This is a local forecast, not an issued warning.",
-                    "thunder_probability_location": "Choose or confirm the exact forecast point. The initial suggestion is your Home Assistant home location. This point is independent of the warning filter and fire risk location; the warning radius does not apply. Points outside SMHI’s forecast area can have no data.",
+                    "thunder_probability_location": "Choose or confirm the exact forecast point. The initial suggestion is your Home Assistant home location. This point is independent of the warning filter and fire risk location; the warning radius does not apply. Points outside SMHI’s forecast area can have no data. When enabled, this sends the point to SMHI with six decimal places. The sensor may show the SMHI grid point.",
                     "winter_enabled": "Show precipitation type, frozen precipitation probability and temperature at the next forecast time, with a forecast for the coming 48 hours. These are local forecasts, not snow depth, road conditions or issued warnings.",
-                    "winter_location": "Choose or confirm the exact forecast point. The initial suggestion is your Home Assistant home location. This point is independent of the warning filter and other local forecasts; the warning radius does not apply. Points outside SMHI’s forecast area can have no data.",
-                    "snow_depth_enabled": "Add snow depth measured at a station you choose in the next step. The station can be far from home and does not describe snow depth at your exact location. No station is selected automatically.",
+                    "winter_location": "Choose or confirm the exact forecast point. The initial suggestion is your Home Assistant home location. This point is independent of the warning filter and other local forecasts; the warning radius does not apply. Points outside SMHI’s forecast area can have no data. When enabled, this sends the point to SMHI with six decimal places. The sensor may show the SMHI grid point.",
+                    "snow_depth_enabled": "Add snow depth measured at a station you choose in the next step. The station can be far from home and does not describe snow depth at your exact location. No station is selected automatically. The station selection is sent to SMHI. Distance from home is calculated locally.",
                     "snow_depth_change_station": "Open the station list to change or confirm the station and observation source. Other settings can be saved without checking this box.",
                     "wind_enabled": "Show the next wind gust forecast and the highest forecast value in the next 24 hours. This is a local forecast, not an issued warning.",
                     "precipitation_enabled": "Show the probability of at least 0.1 mm precipitation and expected precipitation for each entire SMHI interval. Intervals can have different lengths.",
                     "analysis_enabled": "Show SMHI analysed precipitation and snow amount change in the latest analysed hour, with up to 24 hours of history. This describes past weather, not measured snow depth or a forecast.",
-                    "wind_location": "Choose or confirm the location. This point is independent of the warning filter and other data sources. Points outside SMHI coverage can have no data.",
-                    "precipitation_location": "Choose or confirm the location. This point is independent of the warning filter and other data sources. Points outside SMHI coverage can have no data.",
-                    "analysis_location": "Choose or confirm the location. This point is independent of the warning filter and other data sources. Points outside SMHI coverage can have no data."
+                    "wind_location": "Choose or confirm the location. This point is independent of the warning filter and other data sources. Points outside SMHI coverage can have no data. When enabled, this sends the point to SMHI with six decimal places. The sensor may show the SMHI grid point.",
+                    "precipitation_location": "Choose or confirm the location. This point is independent of the warning filter and other data sources. Points outside SMHI coverage can have no data. When enabled, this sends the point to SMHI with six decimal places. The sensor may show the SMHI grid point.",
+                    "analysis_location": "Choose or confirm the location. This point is independent of the warning filter and other data sources. Points outside SMHI coverage can have no data. When enabled, this sends the point to SMHI with six decimal places. The sensor may show the SMHI grid point.",
+                    "expose_coordinates": "Coordinate mode only. Off by default. Enable only for templates that need filter_latitude and filter_longitude. Anyone with access to the sensor can read these values. Warnings are filtered locally."
                 }
             },
             "snow_depth": {

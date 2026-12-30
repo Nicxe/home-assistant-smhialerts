@@ -42,6 +42,7 @@ class ThunderData(TypedDict):
     """Source metadata, next forecast time and a bounded future time series."""
 
     created_time: str
+    expires_at: str
     reference_time: str | None
     current: ThunderForecastPoint | None
     forecast: list[ThunderForecastPoint]
@@ -112,6 +113,7 @@ def parse_thunder(payload: Any, now: datetime) -> ThunderData:
     latitude, longitude = _grid_point(payload)
     return {
         "created_time": created.isoformat(),
+        "expires_at": (created + THUNDER_MAX_AGE).isoformat(),
         "reference_time": reference.isoformat() if reference else None,
         "current": forecast[0],
         "forecast": forecast,

@@ -48,6 +48,7 @@ class SmhiWinterSensor(CoordinatorEntity[SmhiWinterCoordinator], SensorEntity):
         current = data.get("current") or {}
         return {
             "created_time": data.get("created_time"),
+            "expires_at": data.get("expires_at"),
             "reference_time": data.get("reference_time"),
             "valid_time": current.get("valid_time"),
             "precipitation_type_code": current.get("precipitation_type_code"),

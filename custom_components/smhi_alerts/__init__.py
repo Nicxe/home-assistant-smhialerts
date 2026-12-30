@@ -1,7 +1,6 @@
-import asyncio
 import logging
 from math import isfinite
-from time import monotonic
+from weakref import WeakValueDictionary
 
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
@@ -15,6 +14,7 @@ from .const import (
     CONF_DISTRICT,
     CONF_EXCLUDE_SEA,
     CONF_EXCLUDED_MESSAGE_TYPES,
+    CONF_EXPOSE_COORDINATES,
     CONF_FIRE_RISK_ENABLED,
     CONF_FIRE_RISK_LOCATION,
     CONF_INCLUDE_GEOMETRY,
@@ -54,6 +54,7 @@ from .const import (
 )
 from .fire_risk import SmhiFireRiskCoordinator
 from .frontend import async_setup_frontend
+from .identity import async_protect_metadata
 from .mesan import SmhiMesanCoordinator
 from .precipitation import PRECIPITATION_PARAMETERS, SmhiPrecipitationCoordinator
 from .runtime_data import SmhiAlertsRuntimeData
@@ -176,28 +177,9 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry):
 
     # Create shared coordinator once and store it for all platforms
     coordinator = SmhiAlertCoordinator(hass, entry)
-    try:
-        start = monotonic()
-        _LOGGER.debug(
-            "Starting coordinator first refresh (entry_id=%s, name=%s)",
-            entry.entry_id,
-            entry.title,
-        )
-        await coordinator.async_config_entry_first_refresh()
-        _LOGGER.debug(
-            "Coordinator first refresh done in %.3fs (entry_id=%s)",
-            monotonic() - start,
-            entry.entry_id,
-        )
-    except Exception as ex:
-        _LOGGER.debug(
-            "Coordinator first refresh failed after %.3fs (entry_id=%s): %s",
-            monotonic() - start,
-            entry.entry_id,
-            ex,
-        )
-        raise ConfigEntryNotReady from ex
-
+    # Keep HA's retry_after and exception type from the coordinator.
+    await coordinator.async_config_entry_first_refresh()
+    async_protect_metadata(hass, entry)
     hass.data[DOMAIN][entry.entry_id] = {"coordinator": coordinator}
 
     fire_settings = _fire_risk_settings(entry)
@@ -225,15 +207,22 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry):
         enabled, latitude, longitude = settings
         if enabled and latitude is not None and longitude is not None:
             point_parameters.setdefault((latitude, longitude), set()).update(parameters)
-    point_clients = {
-        point: SmhiSnowClient(
-            aiohttp_client.async_get_clientsession(hass),
-            *point,
-            parameters=tuple(sorted(parameters)),
-            cache_interval=SNOW_UPDATE_INTERVAL,
-        )
-        for point, parameters in point_parameters.items()
-    }
+    # Never key forecasts by rounded locations or a subset of parameters.
+    # A weak pool lets unloading one entry leave the other consumers intact.
+    pool = hass.data.setdefault(f"{DOMAIN}_snow_clients", WeakValueDictionary())
+    point_clients = {}
+    for point, selected in point_parameters.items():
+        parameters = tuple(sorted(selected))
+        key = (*point, parameters)
+        if (client := pool.get(key)) is None:
+            client = SmhiSnowClient(
+                aiohttp_client.async_get_clientsession(hass),
+                *point,
+                parameters=parameters,
+                cache_interval=SNOW_UPDATE_INTERVAL,
+            )
+            pool[key] = client
+        point_clients[point] = client
     enabled, latitude, longitude = fire_settings
     if enabled and latitude is not None and longitude is not None:
         fire_coordinator = SmhiFireRiskCoordinator(hass, entry, latitude, longitude)
@@ -314,23 +303,22 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry):
         _LOGGER.warning(
             "Weather analysis requires a valid location in integration options"
         )
-    # Optional sources refresh independently and retry through their entity
-    # subscriptions. Their availability never controls the issued warnings.
-    await asyncio.gather(
-        *(
-            optional.async_refresh()
-            for optional in (
-                fire_coordinator,
-                thunder_coordinator,
-                winter_coordinator,
-                snow_depth_coordinator,
-                wind_coordinator,
-                precipitation_coordinator,
-                analysis_coordinator,
-            )
-            if optional is not None
+    # Pending optional entities must not publish zeroes during startup.
+    sources = [
+        source
+        for source in (
+            fire_coordinator,
+            thunder_coordinator,
+            winter_coordinator,
+            snow_depth_coordinator,
+            wind_coordinator,
+            precipitation_coordinator,
+            analysis_coordinator,
         )
-    )
+        if source is not None
+    ]
+    for source in sources:
+        source.last_update_success = False
     entry.runtime_data = SmhiAlertsRuntimeData(
         warnings=coordinator,
         fire_risk=fire_coordinator,
@@ -388,6 +376,14 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry):
             CONF_INCLUDE_GEOMETRY,
             updated_entry.data.get(CONF_INCLUDE_GEOMETRY, DEFAULT_INCLUDE_GEOMETRY),
         )
+        coord.expose_coordinates = (
+            coord.mode == "coordinate"
+            and updated_entry.options.get(
+                CONF_EXPOSE_COORDINATES,
+                updated_entry.data.get(CONF_EXPOSE_COORDINATES, False),
+            )
+            is True
+        )
         coord.set_message_types(
             updated_entry.options.get(
                 CONF_MESSAGE_TYPES,
@@ -429,8 +425,15 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry):
     try:
         await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
     except Exception as ex:
+        hass.data[DOMAIN].pop(entry.entry_id, None)
         raise ConfigEntryNotReady from ex
 
+    # Background tasks are cancelled by HA on unload. The warning entities
+    # and their subscriptions are already registered when optional I/O starts.
+    for source in sources:
+        entry.async_create_background_task(
+            hass, source.async_refresh(), f"{DOMAIN} initial {type(source).__name__}"
+        )
     return True
 
 

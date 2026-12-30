@@ -10,5 +10,4 @@ permissions:
 jobs:
   sync:
     if: ${{ github.event.release.prerelease == false && github.event.release.target_commitish == 'main' }}
-    uses: nicxe/.github/.github/workflows/resusable-sync-main-back-to-beta.yml@main
-    secrets: inherit
+    uses: ./.github/workflows/sync.yml
