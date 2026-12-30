@@ -225,3 +225,15 @@ card._forecastToggled({ target: { open: false } });
 card.hass = { ...card.hass };
 assert.equal(card._forecastOpen, false);
 """)
+
+
+def test_winter_expiry_even_if_ha_stops_updating() -> None:
+    run_card("""
+const attrs = card.hass.states['sensor.winter'].attributes;
+attrs.expires_at = '2026-10-22T10:30:00Z';
+assert.equal(card._winterData(), null);
+delete attrs.expires_at;
+card._winterNow = () => Date.parse('2026-10-22T12:00:00Z');
+assert.equal(card._winterData(), null);
+assert.doesNotMatch(output(card.render()), /75,5 %/);
+""")

@@ -1,5 +1,63 @@
 # Migration Guide
 
+## Warning sensors and existing automations
+
+Back up the integration, configuration and dashboard resources together. Keep
+the previous package for rollback. Existing entry IDs, device identifiers,
+entity IDs, entity unique IDs and user names are retained. The position-based
+**config entry** unique ID becomes an opaque identifier. The generated entry
+title and default names use the radius instead of the point. Review aliases if
+you have several locations with the same radius. A downgrade can lose duplicate
+detection for a point. Restore matching metadata from the backup before
+creating another entry for that point.
+
+- Check templates, cards and external consumers for `filter_latitude` and
+  `filter_longitude`. District mode omits both. For the HA home position use
+  the latitude and longitude attributes on `zone.home` if that is the position
+  the template actually needs. For a selected point, explicitly enable
+  **Expose the exact warning location in sensor attributes** in the integration
+  options only if required. The coordinates then become readable by anyone
+  who can read the entity. The integration excludes these attributes from
+  new Recorder entries. Old entity IDs, history, exports and backups are
+  left untouched and may still contain coordinates.
+- Existing text states, `messages`, `notice`, local `details`, `description_items`
+  and `last_update` remain available. Common descriptions are in
+  `alert_description_items` and `alert_details`. Identify a warning by both
+  `alert_id` and `warning_area_id` within the entry. Area and time alone
+  can match more than one warning.
+- The problem binary sensor keeps counting configured messages as before.
+  A confirmed positive stays on even when `data_quality` is `partial`.
+  Positive counts are then lower bounds. Uncertain counts and the highest
+  severity may be null. A partial response with no confirmed positive gives
+  `unknown`. An unusable response or failed request gives `unavailable`.
+  Only a complete, empty selection clears the alarm. Optional sensors can
+  be unavailable briefly during startup while warnings are already usable.
+- Use explicit state transitions to avoid treating an attribute update as
+  a new alarm. Do not turn missing counts into zero. Decide separately whether
+  a recovery to `on` should notify again. A strict `from: "off"` trigger
+  omits alerts that first appear on startup or recovery. A strict
+  `from: "on"` to `"off"` trigger likewise skips an intervening outage.
+  For an all-clear, require both the off state and complete data. Substitute
+  your existing entity ID in this condition.
+
+```yaml
+conditions:
+  - condition: state
+    entity_id: binary_sensor.your_smhi_alert
+    state: "off"
+  - condition: state
+    entity_id: binary_sensor.your_smhi_alert
+    attribute: data_quality
+    state: "complete"
+```
+
+A filtered-out item on the dashboard still counts in the sensor. Test a
+warning, an outage and recovery before relying on notifications. Review
+`tap_action`, `hold_action` and `double_tap_action` in saved cards, especially
+targets, confirmation and previously inactive `perform-action` entries.
+See [card actions](./README.md#warning-status-and-actions) before enabling them.
+Avoid relying on this integration as the sole source of safety information.
+
 ## Upgrading an existing integration
 
 SMHI Alerts now copies its card and six SVG icons to `/config/www/smhi_alerts/`.

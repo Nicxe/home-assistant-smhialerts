@@ -27,7 +27,8 @@
                     "precipitation_enabled": "Aktivera lokala nederbördsprognoser",
                     "precipitation_location": "Plats för nederbördsprognos (karta)",
                     "analysis_enabled": "Aktivera lokal väderanalys",
-                    "analysis_location": "Plats för väderanalys (karta)"
+                    "analysis_location": "Plats för väderanalys (karta)",
+                    "expose_coordinates": "Visa exakt varningsposition i sensorattribut"
                 },
                 "data_description": {
                     "mode": "Välj att filtrera på administrativt distrikt eller på koordinat + radie.",
@@ -38,19 +39,20 @@
                     "include_geometry": "Bifoga GeoJSON-geometri för varje varningsområde i sensorns attribut så att UI-kort kan rita det berörda området. Detta kan öka storleken på entity state.",
                     "message_types": "Välj vilka meddelandekategorier som ska inkluderas när Visa meddelanden är aktivt.",
                     "fire_risk_enabled": "Skapa separata sensorer för skogsbrandsrisk, gräsbrandsrisk och bränsleuttorkning i skog, med dygnsprognoser. Prognoserna påverkar inte antalet utfärdade varningar och visar inte om eldningsförbud gäller.",
-                    "fire_risk_location": "Välj eller bekräfta den exakta prognospunkten, även när varningar använder ett distrikt. Det första förslaget är Home Assistants hemposition. SMHI tillhandahåller produkten för land och inlandsvatten i Sverige; andra punkter kan sakna data. Varningsradien används inte.",
+                    "fire_risk_location": "Välj eller bekräfta den exakta prognospunkten, även när varningar använder ett distrikt. Det första förslaget är Home Assistants hemposition. SMHI tillhandahåller produkten för land och inlandsvatten i Sverige; andra punkter kan sakna data. Varningsradien används inte. När tillvalet är på skickas positionen till SMHI med sex decimaler. Sensorn kan visa SMHI:s rutpunkt.",
                     "thunder_probability_enabled": "Visa åsksannolikhet vid nästa prognostid och prognosen för kommande 48 timmar. Detta är en lokal prognos, inte en utfärdad varning.",
-                    "thunder_probability_location": "Välj eller bekräfta den exakta prognospunkten. Det första förslaget är Home Assistants hemposition. Punkten är oberoende av varningsfiltret och brandriskens position; varningsradien används inte. Punkter utanför SMHI:s prognosområde kan sakna data.",
+                    "thunder_probability_location": "Välj eller bekräfta den exakta prognospunkten. Det första förslaget är Home Assistants hemposition. Punkten är oberoende av varningsfiltret och brandriskens position; varningsradien används inte. Punkter utanför SMHI:s prognosområde kan sakna data. När tillvalet är på skickas positionen till SMHI med sex decimaler. Sensorn kan visa SMHI:s rutpunkt.",
                     "winter_enabled": "Visa nederbördstyp, sannolikhet för frusen nederbörd och temperatur vid nästa prognostid, med prognos för kommande 48 timmar. Det är lokala prognoser, inte snödjup, väglag eller utfärdade varningar.",
-                    "winter_location": "Välj eller bekräfta den exakta prognospunkten. Förslaget är din hemposition i Home Assistant. Punkten är oberoende av varningsfiltret och övriga lokala prognoser; varningsradien gäller inte. Punkter utanför SMHI:s prognosområde kan sakna data.",
-                    "snow_depth_enabled": "Lägg till snödjup uppmätt vid en station som du väljer i nästa steg. Stationen kan ligga långt från hemmet och beskriver inte snödjupet på din exakta plats. Ingen station väljs automatiskt.",
+                    "winter_location": "Välj eller bekräfta den exakta prognospunkten. Förslaget är din hemposition i Home Assistant. Punkten är oberoende av varningsfiltret och övriga lokala prognoser; varningsradien gäller inte. Punkter utanför SMHI:s prognosområde kan sakna data. När tillvalet är på skickas positionen till SMHI med sex decimaler. Sensorn kan visa SMHI:s rutpunkt.",
+                    "snow_depth_enabled": "Lägg till snödjup uppmätt vid en station som du väljer i nästa steg. Stationen kan ligga långt från hemmet och beskriver inte snödjupet på din exakta plats. Ingen station väljs automatiskt. Stationsvalet skickas till SMHI. Avstånd från hemmet beräknas lokalt.",
                     "snow_depth_change_station": "Öppna stationslistan för att ändra eller bekräfta station och observationskälla. Övriga inställningar kan sparas utan att markera rutan.",
                     "wind_enabled": "Visa vindbyprognos för nästa prognostid och högsta prognosvärdet under kommande 24 timmar. Detta är en lokal prognos, inte en utfärdad varning.",
                     "precipitation_enabled": "Visa sannolikhet för minst 0,1 mm nederbörd och förväntad nederbördsmängd för SMHI:s hela angivna tidsintervall. Intervallen kan vara olika långa.",
                     "analysis_enabled": "Visa SMHI:s analyserade nederbörd och snömängdsförändring under den senaste analyserade timmen, med upp till 24 timmars historik. Detta är analys av passerat väder, inte uppmätt snödjup eller en prognos.",
-                    "wind_location": "Välj eller bekräfta platsen. Denna punkt är oberoende av varningsfiltret och övriga datakällor. Utanför SMHI:s täckningsområde kan data saknas.",
-                    "precipitation_location": "Välj eller bekräfta platsen. Denna punkt är oberoende av varningsfiltret och övriga datakällor. Utanför SMHI:s täckningsområde kan data saknas.",
-                    "analysis_location": "Välj eller bekräfta platsen. Denna punkt är oberoende av varningsfiltret och övriga datakällor. Utanför SMHI:s täckningsområde kan data saknas."
+                    "wind_location": "Välj eller bekräfta platsen. Denna punkt är oberoende av varningsfiltret och övriga datakällor. Utanför SMHI:s täckningsområde kan data saknas. När tillvalet är på skickas positionen till SMHI med sex decimaler. Sensorn kan visa SMHI:s rutpunkt.",
+                    "precipitation_location": "Välj eller bekräfta platsen. Denna punkt är oberoende av varningsfiltret och övriga datakällor. Utanför SMHI:s täckningsområde kan data saknas. När tillvalet är på skickas positionen till SMHI med sex decimaler. Sensorn kan visa SMHI:s rutpunkt.",
+                    "analysis_location": "Välj eller bekräfta platsen. Denna punkt är oberoende av varningsfiltret och övriga datakällor. Utanför SMHI:s täckningsområde kan data saknas. När tillvalet är på skickas positionen till SMHI med sex decimaler. Sensorn kan visa SMHI:s rutpunkt.",
+                    "expose_coordinates": "Endast i koordinatläge. Av som standard. Slå bara på om en mall behöver filter_latitude och filter_longitude. Värdena kan läsas av den som har åtkomst till sensorn. Varningsurvalet görs lokalt."
                 }
             },
             "reconfigure": {
@@ -79,7 +81,8 @@
                     "precipitation_enabled": "Aktivera lokala nederbördsprognoser",
                     "precipitation_location": "Plats för nederbördsprognos (karta)",
                     "analysis_enabled": "Aktivera lokal väderanalys",
-                    "analysis_location": "Plats för väderanalys (karta)"
+                    "analysis_location": "Plats för väderanalys (karta)",
+                    "expose_coordinates": "Visa exakt varningsposition i sensorattribut"
                 },
                 "data_description": {
                     "mode": "Välj att filtrera på administrativt distrikt eller på koordinat + radie.",
@@ -88,21 +91,22 @@
                     "include_geometry": "Bifoga GeoJSON-geometri för varje varningsområde i sensorns attribut så att UI-kort kan rita det berörda området. Detta kan öka storleken på entity state.",
                     "message_types": "Välj vilka meddelandekategorier som ska inkluderas när Visa meddelanden är aktivt.",
                     "fire_risk_enabled": "Skapa separata sensorer för skogsbrandsrisk, gräsbrandsrisk och bränsleuttorkning i skog, med dygnsprognoser. Prognoserna påverkar inte antalet utfärdade varningar och visar inte om eldningsförbud gäller.",
-                    "fire_risk_location": "Välj eller bekräfta den exakta prognospunkten, även när varningar använder ett distrikt. Det första förslaget är Home Assistants hemposition. SMHI tillhandahåller produkten för land och inlandsvatten i Sverige; andra punkter kan sakna data. Varningsradien används inte.",
+                    "fire_risk_location": "Välj eller bekräfta den exakta prognospunkten, även när varningar använder ett distrikt. Det första förslaget är Home Assistants hemposition. SMHI tillhandahåller produkten för land och inlandsvatten i Sverige; andra punkter kan sakna data. Varningsradien används inte. När tillvalet är på skickas positionen till SMHI med sex decimaler. Sensorn kan visa SMHI:s rutpunkt.",
                     "location": "Välj position på en karta. Standard hämtas från Home Assistants hemposition.",
                     "exclude_sea": "Exkludera marina varningar (t.ex. högt vattenstånd, medelvind till havs).",
                     "thunder_probability_enabled": "Visa åsksannolikhet vid nästa prognostid och prognosen för kommande 48 timmar. Detta är en lokal prognos, inte en utfärdad varning.",
-                    "thunder_probability_location": "Välj eller bekräfta den exakta prognospunkten. Det första förslaget är Home Assistants hemposition. Punkten är oberoende av varningsfiltret och brandriskens position; varningsradien används inte. Punkter utanför SMHI:s prognosområde kan sakna data.",
+                    "thunder_probability_location": "Välj eller bekräfta den exakta prognospunkten. Det första förslaget är Home Assistants hemposition. Punkten är oberoende av varningsfiltret och brandriskens position; varningsradien används inte. Punkter utanför SMHI:s prognosområde kan sakna data. När tillvalet är på skickas positionen till SMHI med sex decimaler. Sensorn kan visa SMHI:s rutpunkt.",
                     "winter_enabled": "Visa nederbördstyp, sannolikhet för frusen nederbörd och temperatur vid nästa prognostid, med prognos för kommande 48 timmar. Det är lokala prognoser, inte snödjup, väglag eller utfärdade varningar.",
-                    "winter_location": "Välj eller bekräfta den exakta prognospunkten. Förslaget är din hemposition i Home Assistant. Punkten är oberoende av varningsfiltret och övriga lokala prognoser; varningsradien gäller inte. Punkter utanför SMHI:s prognosområde kan sakna data.",
-                    "snow_depth_enabled": "Lägg till snödjup uppmätt vid en station som du väljer i nästa steg. Stationen kan ligga långt från hemmet och beskriver inte snödjupet på din exakta plats. Ingen station väljs automatiskt.",
+                    "winter_location": "Välj eller bekräfta den exakta prognospunkten. Förslaget är din hemposition i Home Assistant. Punkten är oberoende av varningsfiltret och övriga lokala prognoser; varningsradien gäller inte. Punkter utanför SMHI:s prognosområde kan sakna data. När tillvalet är på skickas positionen till SMHI med sex decimaler. Sensorn kan visa SMHI:s rutpunkt.",
+                    "snow_depth_enabled": "Lägg till snödjup uppmätt vid en station som du väljer i nästa steg. Stationen kan ligga långt från hemmet och beskriver inte snödjupet på din exakta plats. Ingen station väljs automatiskt. Stationsvalet skickas till SMHI. Avstånd från hemmet beräknas lokalt.",
                     "snow_depth_change_station": "Öppna stationslistan för att ändra eller bekräfta station och observationskälla. Övriga inställningar kan sparas utan att markera rutan.",
                     "wind_enabled": "Visa vindbyprognos för nästa prognostid och högsta prognosvärdet under kommande 24 timmar. Detta är en lokal prognos, inte en utfärdad varning.",
                     "precipitation_enabled": "Visa sannolikhet för minst 0,1 mm nederbörd och förväntad nederbördsmängd för SMHI:s hela angivna tidsintervall. Intervallen kan vara olika långa.",
                     "analysis_enabled": "Visa SMHI:s analyserade nederbörd och snömängdsförändring under den senaste analyserade timmen, med upp till 24 timmars historik. Detta är analys av passerat väder, inte uppmätt snödjup eller en prognos.",
-                    "wind_location": "Välj eller bekräfta platsen. Denna punkt är oberoende av varningsfiltret och övriga datakällor. Utanför SMHI:s täckningsområde kan data saknas.",
-                    "precipitation_location": "Välj eller bekräfta platsen. Denna punkt är oberoende av varningsfiltret och övriga datakällor. Utanför SMHI:s täckningsområde kan data saknas.",
-                    "analysis_location": "Välj eller bekräfta platsen. Denna punkt är oberoende av varningsfiltret och övriga datakällor. Utanför SMHI:s täckningsområde kan data saknas."
+                    "wind_location": "Välj eller bekräfta platsen. Denna punkt är oberoende av varningsfiltret och övriga datakällor. Utanför SMHI:s täckningsområde kan data saknas. När tillvalet är på skickas positionen till SMHI med sex decimaler. Sensorn kan visa SMHI:s rutpunkt.",
+                    "precipitation_location": "Välj eller bekräfta platsen. Denna punkt är oberoende av varningsfiltret och övriga datakällor. Utanför SMHI:s täckningsområde kan data saknas. När tillvalet är på skickas positionen till SMHI med sex decimaler. Sensorn kan visa SMHI:s rutpunkt.",
+                    "analysis_location": "Välj eller bekräfta platsen. Denna punkt är oberoende av varningsfiltret och övriga datakällor. Utanför SMHI:s täckningsområde kan data saknas. När tillvalet är på skickas positionen till SMHI med sex decimaler. Sensorn kan visa SMHI:s rutpunkt.",
+                    "expose_coordinates": "Endast i koordinatläge. Av som standard. Slå bara på om en mall behöver filter_latitude och filter_longitude. Värdena kan läsas av den som har åtkomst till sensorn. Varningsurvalet görs lokalt."
                 }
             },
             "reload_notice": {
@@ -166,7 +170,8 @@
                     "precipitation_enabled": "Aktivera lokala nederbördsprognoser",
                     "precipitation_location": "Plats för nederbördsprognos (karta)",
                     "analysis_enabled": "Aktivera lokal väderanalys",
-                    "analysis_location": "Plats för väderanalys (karta)"
+                    "analysis_location": "Plats för väderanalys (karta)",
+                    "expose_coordinates": "Visa exakt varningsposition i sensorattribut"
                 },
                 "data_description": {
                     "mode": "Välj att filtrera på administrativt distrikt eller på koordinat + radie.",
@@ -177,19 +182,20 @@
                     "include_geometry": "Bifoga GeoJSON-geometri för varje varningsområde i sensorns attribut så att UI-kort kan rita det berörda området. Detta kan öka storleken på entity state.",
                     "message_types": "Välj vilka meddelandekategorier som ska inkluderas när Visa meddelanden är aktivt.",
                     "fire_risk_enabled": "Skapa separata sensorer för skogsbrandsrisk, gräsbrandsrisk och bränsleuttorkning i skog, med dygnsprognoser. Prognoserna påverkar inte antalet utfärdade varningar och visar inte om eldningsförbud gäller.",
-                    "fire_risk_location": "Välj eller bekräfta den exakta prognospunkten, även när varningar använder ett distrikt. Det första förslaget är Home Assistants hemposition. SMHI tillhandahåller produkten för land och inlandsvatten i Sverige; andra punkter kan sakna data. Varningsradien används inte.",
+                    "fire_risk_location": "Välj eller bekräfta den exakta prognospunkten, även när varningar använder ett distrikt. Det första förslaget är Home Assistants hemposition. SMHI tillhandahåller produkten för land och inlandsvatten i Sverige; andra punkter kan sakna data. Varningsradien används inte. När tillvalet är på skickas positionen till SMHI med sex decimaler. Sensorn kan visa SMHI:s rutpunkt.",
                     "thunder_probability_enabled": "Visa åsksannolikhet vid nästa prognostid och prognosen för kommande 48 timmar. Detta är en lokal prognos, inte en utfärdad varning.",
-                    "thunder_probability_location": "Välj eller bekräfta den exakta prognospunkten. Det första förslaget är Home Assistants hemposition. Punkten är oberoende av varningsfiltret och brandriskens position; varningsradien används inte. Punkter utanför SMHI:s prognosområde kan sakna data.",
+                    "thunder_probability_location": "Välj eller bekräfta den exakta prognospunkten. Det första förslaget är Home Assistants hemposition. Punkten är oberoende av varningsfiltret och brandriskens position; varningsradien används inte. Punkter utanför SMHI:s prognosområde kan sakna data. När tillvalet är på skickas positionen till SMHI med sex decimaler. Sensorn kan visa SMHI:s rutpunkt.",
                     "winter_enabled": "Visa nederbördstyp, sannolikhet för frusen nederbörd och temperatur vid nästa prognostid, med prognos för kommande 48 timmar. Det är lokala prognoser, inte snödjup, väglag eller utfärdade varningar.",
-                    "winter_location": "Välj eller bekräfta den exakta prognospunkten. Förslaget är din hemposition i Home Assistant. Punkten är oberoende av varningsfiltret och övriga lokala prognoser; varningsradien gäller inte. Punkter utanför SMHI:s prognosområde kan sakna data.",
-                    "snow_depth_enabled": "Lägg till snödjup uppmätt vid en station som du väljer i nästa steg. Stationen kan ligga långt från hemmet och beskriver inte snödjupet på din exakta plats. Ingen station väljs automatiskt.",
+                    "winter_location": "Välj eller bekräfta den exakta prognospunkten. Förslaget är din hemposition i Home Assistant. Punkten är oberoende av varningsfiltret och övriga lokala prognoser; varningsradien gäller inte. Punkter utanför SMHI:s prognosområde kan sakna data. När tillvalet är på skickas positionen till SMHI med sex decimaler. Sensorn kan visa SMHI:s rutpunkt.",
+                    "snow_depth_enabled": "Lägg till snödjup uppmätt vid en station som du väljer i nästa steg. Stationen kan ligga långt från hemmet och beskriver inte snödjupet på din exakta plats. Ingen station väljs automatiskt. Stationsvalet skickas till SMHI. Avstånd från hemmet beräknas lokalt.",
                     "snow_depth_change_station": "Öppna stationslistan för att ändra eller bekräfta station och observationskälla. Övriga inställningar kan sparas utan att markera rutan.",
                     "wind_enabled": "Visa vindbyprognos för nästa prognostid och högsta prognosvärdet under kommande 24 timmar. Detta är en lokal prognos, inte en utfärdad varning.",
                     "precipitation_enabled": "Visa sannolikhet för minst 0,1 mm nederbörd och förväntad nederbördsmängd för SMHI:s hela angivna tidsintervall. Intervallen kan vara olika långa.",
                     "analysis_enabled": "Visa SMHI:s analyserade nederbörd och snömängdsförändring under den senaste analyserade timmen, med upp till 24 timmars historik. Detta är analys av passerat väder, inte uppmätt snödjup eller en prognos.",
-                    "wind_location": "Välj eller bekräfta platsen. Denna punkt är oberoende av varningsfiltret och övriga datakällor. Utanför SMHI:s täckningsområde kan data saknas.",
-                    "precipitation_location": "Välj eller bekräfta platsen. Denna punkt är oberoende av varningsfiltret och övriga datakällor. Utanför SMHI:s täckningsområde kan data saknas.",
-                    "analysis_location": "Välj eller bekräfta platsen. Denna punkt är oberoende av varningsfiltret och övriga datakällor. Utanför SMHI:s täckningsområde kan data saknas."
+                    "wind_location": "Välj eller bekräfta platsen. Denna punkt är oberoende av varningsfiltret och övriga datakällor. Utanför SMHI:s täckningsområde kan data saknas. När tillvalet är på skickas positionen till SMHI med sex decimaler. Sensorn kan visa SMHI:s rutpunkt.",
+                    "precipitation_location": "Välj eller bekräfta platsen. Denna punkt är oberoende av varningsfiltret och övriga datakällor. Utanför SMHI:s täckningsområde kan data saknas. När tillvalet är på skickas positionen till SMHI med sex decimaler. Sensorn kan visa SMHI:s rutpunkt.",
+                    "analysis_location": "Välj eller bekräfta platsen. Denna punkt är oberoende av varningsfiltret och övriga datakällor. Utanför SMHI:s täckningsområde kan data saknas. När tillvalet är på skickas positionen till SMHI med sex decimaler. Sensorn kan visa SMHI:s rutpunkt.",
+                    "expose_coordinates": "Endast i koordinatläge. Av som standard. Slå bara på om en mall behöver filter_latitude och filter_longitude. Värdena kan läsas av den som har åtkomst till sensorn. Varningsurvalet görs lokalt."
                 }
             },
             "snow_depth": {

@@ -1,6 +1,5 @@
 import asyncio
 from datetime import UTC, datetime, timedelta
-from email.utils import parsedate_to_datetime
 import logging
 import random
 from time import monotonic
@@ -25,6 +24,7 @@ from .const import (
     CONF_DISTRICT,
     CONF_EXCLUDE_SEA,
     CONF_EXCLUDED_MESSAGE_TYPES,
+    CONF_EXPOSE_COORDINATES,
     CONF_INCLUDE_GEOMETRY,
     CONF_INCLUDE_MESSAGES,
     CONF_LANGUAGE,
@@ -51,6 +51,7 @@ from .const import (
     WARNINGS_URL,
 )
 from .fire_sensor import FIRE_RISK_SENSORS, SmhiFireRiskSensor
+from .http_utils import async_read_json, retry_after_seconds
 from .mesan_sensor import SmhiMesanPrecipitationSensor, SmhiMesanSnowChangeSensor
 from .precipitation_sensor import (
     SmhiPrecipitationAmountSensor,
@@ -58,6 +59,7 @@ from .precipitation_sensor import (
 )
 from .snow_depth_sensor import SmhiSnowDepthSensor
 from .thunder_sensor import SmhiThunderSensor
+from .warning_payload import WarningPayload, parse_warnings
 from .wind_sensor import SmhiWindGustSensor, SmhiWindMaxSensor
 from .winter_sensor import (
     SmhiWinterPrecipitationSensor,
@@ -71,6 +73,7 @@ _LOGGER = logging.getLogger(__name__)
 PARALLEL_UPDATES = 0
 
 API_CACHE_REUSE_SECONDS = 60
+MAX_WARNING_BYTES = 8 * 1024 * 1024
 
 
 async def async_setup_entry(
@@ -78,7 +81,7 @@ async def async_setup_entry(
 ):
     """Set up the sensor platform."""
     setup_start = monotonic()
-    _LOGGER.debug("sensor.async_setup_entry start (entry_id=%s)", entry.entry_id)
+    _LOGGER.debug("Starting sensor setup")
     # Reuse coordinator created in __init__
     try:
         coordinator: SmhiAlertCoordinator = hass.data[DOMAIN][entry.entry_id][
@@ -126,9 +129,8 @@ async def async_setup_entry(
     async_add_entities(entities)
 
     _LOGGER.debug(
-        "sensor.async_setup_entry done in %.3fs (entry_id=%s)",
+        "Sensor setup done in %.3fs",
         monotonic() - setup_start,
-        entry.entry_id,
     )
     return True
 
@@ -154,6 +156,12 @@ async def async_options_updated(hass: HomeAssistant, entry: ConfigEntry):
     coordinator.include_geometry = entry.options.get(
         CONF_INCLUDE_GEOMETRY,
         entry.data.get(CONF_INCLUDE_GEOMETRY, DEFAULT_INCLUDE_GEOMETRY),
+    )
+    coordinator.expose_coordinates = (
+        entry.options.get(
+            CONF_EXPOSE_COORDINATES, entry.data.get(CONF_EXPOSE_COORDINATES, False)
+        )
+        is True
     )
     coordinator.set_message_types(
         entry.options.get(
@@ -188,13 +196,18 @@ async def async_options_updated(hass: HomeAssistant, entry: ConfigEntry):
 
 
 class SmhiWarningsApiClient:
-    """Shared SMHI warnings API client and raw response cache."""
+    """Shared SMHI warnings API client and validated response cache."""
 
     def __init__(self, hass: HomeAssistant) -> None:
+        self.hass = hass
         self.session = aiohttp_client.async_get_clientsession(hass)
+        self.last_checked: str | None = None
+        self.last_received: str | None = None
+        self._retry_until = 0.0
+        self._require_full_response = False
         self._etag: str | None = None
         self._last_modified: str | None = None
-        self._raw_warnings_data: list[dict[str, Any]] | None = None
+        self._raw_warnings_data: WarningPayload | None = None
         self._last_fetch_monotonic: float = 0.0
         self._lock = asyncio.Lock()
 
@@ -211,89 +224,80 @@ class SmhiWarningsApiClient:
         return headers
 
     def _retry_after_seconds(self, value: str | None) -> float:
-        if not value:
-            return 60.0
-        try:
-            return max(1.0, float(value))
-        except ValueError:
-            try:
-                retry_at = parsedate_to_datetime(value)
-            except (TypeError, ValueError):
-                return 60.0
-            if retry_at.tzinfo is None:
-                retry_at = retry_at.replace(tzinfo=UTC)
-            return max(1.0, (retry_at - datetime.now(UTC)).total_seconds())
+        return retry_after_seconds(
+            value, datetime.now(UTC), SCAN_INTERVAL.total_seconds()
+        )
 
-    async def async_get_warnings(self) -> list[dict[str, Any]]:
-        """Return raw warning payload, using conditional requests where possible."""
+    async def async_get_warnings(self) -> WarningPayload:
+        """Share a validated feed, HTTP validators and upstream cooldown across entries."""
         async with self._lock:
             now = monotonic()
+            if now < self._retry_until:
+                raise UpdateFailed(
+                    "Warning service retry pending", retry_after=self._retry_until - now
+                )
             if (
-                self._raw_warnings_data is not None
+                not self._require_full_response
+                and self._raw_warnings_data is not None
                 and now - self._last_fetch_monotonic < API_CACHE_REUSE_SECONDS
             ):
                 return self._raw_warnings_data
 
-            timeout = ClientTimeout(total=15)
-            for conditional in (True, False):
-                headers = self._headers(conditional=conditional)
-                if _LOGGER.isEnabledFor(logging.DEBUG):
-                    _LOGGER.debug(
-                        "Fetching SMHI warnings (timeout=%ss, conditional=%s, headers=%s)",
-                        15,
-                        conditional,
-                        {
-                            key: headers.get(key)
-                            for key in ("If-None-Match", "If-Modified-Since")
-                            if key in headers
-                        },
+            try:
+                return await self._async_fetch()
+            except (TimeoutError, ClientError, ValueError):
+                # Prevent concurrent entries from repeating the same failed attempt.
+                self._retry_until = monotonic() + API_CACHE_REUSE_SECONDS
+                raise
+
+    async def _async_fetch(self) -> WarningPayload:
+        timeout = ClientTimeout(total=15)
+        for conditional in (True, False):
+            headers = self._headers(
+                conditional=conditional and not self._require_full_response
+            )
+            async with self.session.get(
+                WARNINGS_URL, headers=headers, timeout=timeout
+            ) as response:
+                _LOGGER.debug("Warning service returned HTTP %s", response.status)
+                if response.status in (429, 503):
+                    delay = self._retry_after_seconds(
+                        response.headers.get("Retry-After")
+                    )
+                    self._retry_until = monotonic() + delay
+                    raise UpdateFailed(
+                        f"Warning service returned HTTP {response.status}",
+                        retry_after=delay,
+                    )
+                if response.status == 304:
+                    if self._raw_warnings_data is not None and (
+                        "If-None-Match" in headers or "If-Modified-Since" in headers
+                    ):
+                        self._last_fetch_monotonic = monotonic()
+                        self.last_checked = dt_util.utcnow().isoformat()
+                        return self._raw_warnings_data
+                    continue
+                if response.status != 200:
+                    self._retry_until = monotonic() + API_CACHE_REUSE_SECONDS
+                    raise UpdateFailed(
+                        f"Warning service returned HTTP {response.status}"
                     )
 
-                async with self.session.get(
-                    WARNINGS_URL, headers=headers, timeout=timeout
-                ) as response:
-                    if _LOGGER.isEnabledFor(logging.DEBUG):
-                        _LOGGER.debug(
-                            "SMHI response received (status=%s, etag=%s, last_modified=%s, content-encoding=%s)",
-                            response.status,
-                            response.headers.get("ETag"),
-                            response.headers.get("Last-Modified"),
-                            response.headers.get("Content-Encoding", "none"),
-                        )
-
-                    if response.status == 429:
-                        retry_seconds = self._retry_after_seconds(
-                            response.headers.get("Retry-After")
-                        )
-                        _LOGGER.debug(
-                            "SMHI API rate limit exceeded, will retry after %s seconds",
-                            retry_seconds,
-                        )
-                        raise UpdateFailed(
-                            f"Rate limit exceeded, retry after {retry_seconds:.0f}s",
-                            retry_after=retry_seconds,
-                        )
-
-                    if response.status == 304:
-                        if self._raw_warnings_data is not None:
-                            self._last_fetch_monotonic = monotonic()
-                            return self._raw_warnings_data
-                        self._etag = None
-                        self._last_modified = None
-                        continue
-
-                    response.raise_for_status()
-                    json_data = await response.json()
-                    if not isinstance(json_data, list):
-                        raise ValueError("Expected a list of warnings")
-
+                # Preserve the last known good representation on bad or partial 200s.
+                # A subsequent 304 must never turn incomplete data into an all-clear.
+                self._require_full_response = True
+                raw = await async_read_json(response, max_bytes=MAX_WARNING_BYTES)
+                payload = await self.hass.async_add_executor_job(parse_warnings, raw)
+                self.last_received = self.last_checked = dt_util.utcnow().isoformat()
+                if payload.cacheable:
                     self._etag = response.headers.get("ETag")
                     self._last_modified = response.headers.get("Last-Modified")
-                    self._raw_warnings_data = json_data
+                    self._raw_warnings_data = payload
                     self._last_fetch_monotonic = monotonic()
-                    return json_data
+                    self._require_full_response = False
+                return payload
 
-            raise UpdateFailed("SMHI returned 304 without cached warning data")
+        raise UpdateFailed("Warning service returned 304 without validated data")
 
 
 class SMHIAlertSensor(CoordinatorEntity, SensorEntity):
@@ -301,7 +305,9 @@ class SMHIAlertSensor(CoordinatorEntity, SensorEntity):
 
     # Keep large payload attributes available in state for UI/automations,
     # but exclude them from recorder to avoid oversized attribute rows.
-    _unrecorded_attributes = frozenset({"messages", "notice"})
+    _unrecorded_attributes = frozenset(
+        {"messages", "notice", "filter_latitude", "filter_longitude"}
+    )
 
     def __init__(self, coordinator: "SmhiAlertCoordinator", entry: ConfigEntry) -> None:
         super().__init__(coordinator)
@@ -324,7 +330,19 @@ class SMHIAlertSensor(CoordinatorEntity, SensorEntity):
 
     @property
     def extra_state_attributes(self):
-        return self.coordinator.data.get("attributes")
+        attributes = self.coordinator.data.get("attributes", {})
+        # A failed refresh can leave old data after the user withdrew consent.
+        if (
+            self.coordinator.mode != "coordinate"
+            or not self.coordinator.expose_coordinates
+        ):
+            if "filter_latitude" in attributes or "filter_longitude" in attributes:
+                return {
+                    key: value
+                    for key, value in attributes.items()
+                    if key not in ("filter_latitude", "filter_longitude")
+                }
+        return attributes
 
     @property
     def name(self) -> str:
@@ -332,10 +350,8 @@ class SMHIAlertSensor(CoordinatorEntity, SensorEntity):
 
     def _derive_name(self) -> str:
         if getattr(self.coordinator, "mode", DEFAULT_MODE) == "coordinate":
-            lat = round(getattr(self.coordinator, "latitude", 0.0), 4)
-            lon = round(getattr(self.coordinator, "longitude", 0.0), 4)
             r = int(round(getattr(self.coordinator, "radius_km", DEFAULT_RADIUS_KM)))
-            return f"{DEFAULT_NAME} ({lat},{lon} @ {r}km)"
+            return f"{DEFAULT_NAME} ({r} km)"
         else:
             district = getattr(self.coordinator, "district", "all")
             return f"{DEFAULT_NAME} ({DISTRICTS.get(district, district)})"
@@ -370,6 +386,12 @@ class SmhiAlertCoordinator(DataUpdateCoordinator):
         self.include_geometry = entry.options.get(
             CONF_INCLUDE_GEOMETRY,
             entry.data.get(CONF_INCLUDE_GEOMETRY, DEFAULT_INCLUDE_GEOMETRY),
+        )
+        self.expose_coordinates = (
+            entry.options.get(
+                CONF_EXPOSE_COORDINATES, entry.data.get(CONF_EXPOSE_COORDINATES, False)
+            )
+            is True
         )
         self.exclude_sea = entry.options.get(
             CONF_EXCLUDE_SEA,
@@ -498,105 +520,61 @@ class SmhiAlertCoordinator(DataUpdateCoordinator):
 
     async def _async_update_data(self) -> dict[str, Any]:
         """Fetch data from SMHI with conditional requests and build derived metrics."""
-        req_start = monotonic()
-
-        data: dict[str, Any] = {
-            "state": "No Alerts" if self.language == "en" else "Inga varningar",
-            "attributes": {
-                "messages": [],
-                "notice": "",
-                "warnings_count": 0,
-                "messages_count": 0,
-                "alerts_count": 0,
-                "highest_severity": "NONE",
-                "attribution": "Data from SMHI",
-                "last_update": None,
-                "data_source_url": WARNINGS_URL,
-                "filter_mode": getattr(self, "mode", DEFAULT_MODE),
-                "filter_latitude": getattr(self, "latitude", None),
-                "filter_longitude": getattr(self, "longitude", None),
-                "filter_radius_km": getattr(self, "radius_km", None),
-                "filter_exclude_sea": getattr(self, "exclude_sea", False),
-                "filter_include_geometry": getattr(self, "include_geometry", False),
-                "filter_message_types": list(
-                    getattr(self, "message_types", DEFAULT_MESSAGE_TYPES)
-                    or DEFAULT_MESSAGE_TYPES
-                ),
-            },
-        }
-
         try:
-            if _LOGGER.isEnabledFor(logging.DEBUG):
-                _LOGGER.debug(
-                    "Updating SMHI warnings (mode=%s, district=%s, failure_count=%s, interval=%s)",
-                    getattr(self, "mode", DEFAULT_MODE),
-                    getattr(self, "district", None),
-                    self._failure_count,
-                    self.update_interval,
-                )
-            json_data = await self.api_client.async_get_warnings()
-            messages, notice, derived = self._process_data(json_data)
-            if derived["alerts_count"] > 0:
-                data["state"] = "Alert" if self.language == "en" else "Varning"
-            data["attributes"]["messages"] = messages
-            data["attributes"]["notice"] = notice
-            data["attributes"].update(derived)
-            data["attributes"]["filter_message_types"] = list(
-                self.message_types or DEFAULT_MESSAGE_TYPES
+            payload = await self.api_client.async_get_warnings()
+            checked, received = (
+                self.api_client.last_checked,
+                self.api_client.last_received,
             )
-
-            self._last_success = dt_util.utcnow().isoformat()
-            data["attributes"]["last_update"] = self._last_success
-            # Localized timestamp
-            try:
-                data["attributes"]["last_update_local"] = dt_util.as_local(
-                    dt_util.parse_datetime(self._last_success)
-                ).isoformat()
-            except Exception:
-                data["attributes"]["last_update_local"] = None
-            data["attributes"]["filter_message_types"] = list(
-                self.message_types or DEFAULT_MESSAGE_TYPES
-            )
-
-            # Reset backoff on success
-            self._failure_count = 0
-            self.update_interval = self._base_interval
-            if _LOGGER.isEnabledFor(logging.DEBUG):
-                _LOGGER.debug(
-                    "SMHI update success in %.3fs (warnings=%s, messages=%s, alerts=%s)",
-                    monotonic() - req_start,
-                    data["attributes"].get("warnings_count"),
-                    data["attributes"].get("messages_count"),
-                    data["attributes"].get("alerts_count"),
+            if self.mode == "coordinate":
+                # Large GeoJSON polygons can involve many thousands of edges.
+                messages, notice, derived = await self.hass.async_add_executor_job(
+                    self._process_data, payload
                 )
-            return data
-
-        except asyncio.CancelledError:
-            # Allow Home Assistant to cancel updates cleanly (shutdown/reload)
-            raise
-        except UpdateFailed:
-            raise
+            else:
+                messages, notice, derived = self._process_data(payload)
         except (TimeoutError, ClientError) as err:
-            # Exponential backoff
             self._failure_count += 1
             self._apply_backoff()
-            detail = str(err) or err.__class__.__name__
-            _LOGGER.debug(
-                "SMHI fetch failed in %.3fs (%s); applying backoff to interval=%s (failure_count=%s)",
-                monotonic() - req_start,
-                detail,
-                self.update_interval,
-                self._failure_count,
+            raise UpdateFailed(
+                f"Warning service communication error ({type(err).__name__})"
+            ) from None
+        except ValueError:
+            self._failure_count += 1
+            self._apply_backoff()
+            raise UpdateFailed("Invalid or oversized warning response") from None
+
+        self._failure_count = 0
+        self.update_interval = self._base_interval
+        updated = dt_util.utcnow()
+        self._last_success = updated.isoformat()
+        attributes = {
+            **derived,
+            "messages": messages,
+            "notice": notice,
+            "attribution": "Data from SMHI",
+            "source_kind": "issued_warnings",
+            "last_checked": checked,
+            "last_received": received,
+            "last_update": self._last_success,
+            "last_update_local": dt_util.as_local(updated).isoformat(),
+            "data_source_url": WARNINGS_URL,
+            "filter_mode": self.mode,
+            "filter_radius_km": self.radius_km,
+            "filter_exclude_sea": self.exclude_sea,
+            "filter_include_geometry": self.include_geometry,
+            "filter_message_types": list(self.message_types or DEFAULT_MESSAGE_TYPES),
+        }
+        if self.mode == "coordinate" and self.expose_coordinates:
+            attributes.update(
+                filter_latitude=self.latitude, filter_longitude=self.longitude
             )
-            raise UpdateFailed(f"Communication error: {detail}") from err
-        except ValueError as err:
-            self._failure_count += 1
-            self._apply_backoff()
-            raise UpdateFailed(f"Invalid response: {err}") from err
-        except Exception as err:
-            self._failure_count += 1
-            self._apply_backoff()
-            raise UpdateFailed(str(err)) from err
+        state = None
+        if derived["alerts_count"]:
+            state = "Alert" if self.language == "en" else "Varning"
+        elif derived["data_quality"] == "complete":
+            state = "No Alerts" if self.language == "en" else "Inga varningar"
+        return {"state": state, "attributes": attributes}
 
     def _apply_backoff(self) -> None:
         # Cap backoff to 60 minutes
@@ -618,35 +596,52 @@ class SmhiAlertCoordinator(DataUpdateCoordinator):
             )
         self.update_interval = new_interval
 
-    def _process_data(
-        self, data: list[dict[str, Any]]
-    ) -> tuple[list[dict[str, Any]], str, dict[str, Any]]:
-        """Process data, compute derived metrics, and build messages and notice."""
-        messages: list[dict[str, Any]] = []
-        highest_severity: str = "NONE"
-        warnings_count = 0
-        messages_count = 0
+    def _localized(self, label: dict) -> str | None:
+        return label.get(self.language) or label.get("en") or label.get("sv")
 
-        if not data:
-            return (
-                messages,
-                "",
+    def _descriptions(self, record: dict) -> tuple[list[dict[str, Any]], str]:
+        items = []
+        lines = []
+        for desc in record["descriptions"]:
+            title_obj, text_obj = desc["title"], desc["text"]
+            title = self._localized(title_obj) or ""
+            text = self._localized(text_obj) or ""
+            if title or text:
+                lines.append(": ".join(part for part in (title, text) if part))
+            items.append(
                 {
-                    "warnings_count": 0,
-                    "messages_count": 0,
-                    "alerts_count": 0,
-                    "highest_severity": highest_severity,
-                },
+                    "code": title_obj.get("code"),
+                    "title": title,
+                    "text": text,
+                    "title_sv": title_obj.get("sv"),
+                    "title_en": title_obj.get("en"),
+                    "text_sv": text_obj.get("sv"),
+                    "text_en": text_obj.get("en"),
+                }
             )
+        return items, "\n".join(lines)
 
-        for alert in data:
+    def _process_data(
+        self, data: WarningPayload | list[dict[str, Any]]
+    ) -> tuple[list[dict[str, Any]], str, dict[str, Any]]:
+        """Compute confirmed positives and only report zero for a complete match."""
+        payload = data if isinstance(data, WarningPayload) else parse_warnings(data)
+        complete = payload.complete
+        if self.mode == "coordinate":
+            complete &= payload.geometry_complete
+            if self.exclude_sea:
+                complete &= payload.districts_complete
+        else:
+            complete &= payload.districts_complete
+        messages: list[dict[str, Any]] = []
+        highest_severity = "NONE"
+        warnings_count = messages_count = 0
+
+        for alert in payload.alerts:
+            alert_items, alert_details = self._descriptions(alert)
+            alert_area_name = self._localized(alert["areaName"])
             event_obj = alert.get("event", {}) or {}
-            event = (
-                event_obj.get(self.language)
-                or event_obj.get("en")
-                or event_obj.get("sv")
-                or ""
-            )
+            event = self._localized(event_obj) or ""
             event_code = str(event_obj.get("code", "")).upper()
             mho_obj = event_obj.get("mhoClassification", {}) or {}
             mho_class = mho_obj.get("code")
@@ -659,10 +654,8 @@ class SmhiAlertCoordinator(DataUpdateCoordinator):
                 affected_areas = area.get("affectedAreas", []) or []
                 for affected_area in affected_areas:
                     area_id = str(affected_area.get("id"))
-                    area_name = (
-                        affected_area.get(self.language)
-                        or affected_area.get("en")
-                        or affected_area.get("sv")
+                    area_name = self._localized(affected_area) or DISTRICTS.get(
+                        area_id, area_id
                     )
                     affected_area_items.append(
                         {
@@ -679,15 +672,10 @@ class SmhiAlertCoordinator(DataUpdateCoordinator):
                     ):
                         continue
                     if self._area_matches_coordinate_filter(area):
-                        label = (
-                            area_name_obj.get(self.language)
-                            or area_name_obj.get("en")
-                            or area_name_obj.get("sv")
+                        valid_areas.append(
+                            self._localized(area_name_obj)
+                            or ("Area" if self.language == "en" else "Område")
                         )
-                        if label:
-                            valid_areas.append(label)
-                        else:
-                            valid_areas.append("Area")
                     else:
                         continue
                 else:
@@ -709,7 +697,11 @@ class SmhiAlertCoordinator(DataUpdateCoordinator):
 
                 severity_info = area.get("warningLevel", {})
                 code = str(severity_info.get("code", "")).upper()
-                severity = severity_info.get(self.language, "") or code.title()
+                severity = (
+                    severity_info.get(self.language)
+                    or code.title()
+                    or ("Unknown" if self.language == "en" else "Okänt")
+                )
                 event_description_obj = area.get("eventDescription", {}) or {}
 
                 if code == "MESSAGE":
@@ -718,6 +710,8 @@ class SmhiAlertCoordinator(DataUpdateCoordinator):
                     if not self._should_include_message(
                         event_obj, event_description_obj
                     ):
+                        if event_code not in MESSAGE_EVENT_DEFINITIONS:
+                            complete = False
                         continue
                     messages_count += 1
                 elif code in ("YELLOW", "ORANGE", "RED"):
@@ -728,12 +722,7 @@ class SmhiAlertCoordinator(DataUpdateCoordinator):
                 ) > SEVERITY_ORDER.index(highest_severity):
                     highest_severity = code
 
-                descr = (
-                    event_description_obj.get(self.language)
-                    or event_description_obj.get("en")
-                    or event_description_obj.get("sv")
-                    or ""
-                )
+                descr = self._localized(event_description_obj) or ""
                 start_time = area.get("approximateStart", "")
                 raw_end_time = area.get("approximateEnd")
                 end_time = raw_end_time or (
@@ -751,7 +740,7 @@ class SmhiAlertCoordinator(DataUpdateCoordinator):
                         if dt_utc is None:
                             return None
                         return dt_util.as_local(dt_utc).isoformat()
-                    except Exception:
+                    except (OverflowError, OSError, ValueError):
                         return None
 
                 start_local = to_local_iso(start_time)
@@ -759,46 +748,8 @@ class SmhiAlertCoordinator(DataUpdateCoordinator):
                 published_local = to_local_iso(published)
                 created_local = to_local_iso(created)
 
-                details_lines: list[str] = []
-                description_items: list[dict[str, Any]] = []
-                descriptions = area.get("descriptions", [])
-                for desc in descriptions:
-                    title_obj = desc.get("title", {}) or {}
-                    text_obj = desc.get("text", {}) or {}
-                    title = (
-                        title_obj.get(self.language)
-                        or title_obj.get("en")
-                        or title_obj.get("sv")
-                        or ""
-                    )
-                    text = (
-                        text_obj.get(self.language)
-                        or text_obj.get("en")
-                        or text_obj.get("sv")
-                        or ""
-                    )
-                    if title or text:
-                        if title and text:
-                            details_lines.append(f"{title}: {text}")
-                        else:
-                            details_lines.append(title or text)
-                    description_items.append(
-                        {
-                            "code": title_obj.get("code"),
-                            "title": title,
-                            "text": text,
-                            "title_sv": title_obj.get("sv"),
-                            "title_en": title_obj.get("en"),
-                            "text_sv": text_obj.get("sv"),
-                            "text_en": text_obj.get("en"),
-                        }
-                    )
-                details = "\n".join(details_lines)
-                localized_area_name = (
-                    area_name_obj.get(self.language)
-                    or area_name_obj.get("en")
-                    or area_name_obj.get("sv")
-                )
+                description_items, details = self._descriptions(area)
+                localized_area_name = self._localized(area_name_obj)
 
                 msg = {
                     "alert_id": alert.get("id"),
@@ -816,7 +767,7 @@ class SmhiAlertCoordinator(DataUpdateCoordinator):
                     "end": end_time,
                     "end_raw": raw_end_time,
                     "end_local": end_local,
-                    "end_is_open_ended": raw_end_time is None,
+                    "end_is_open_ended": area["end_is_open_ended"],
                     "published": published,
                     "published_raw": published,
                     "published_local": published_local,
@@ -829,6 +780,11 @@ class SmhiAlertCoordinator(DataUpdateCoordinator):
                     "event_description_code": event_description_obj.get("code"),
                     "event_description_sv": event_description_obj.get("sv"),
                     "event_description_en": event_description_obj.get("en"),
+                    "alert_description_items": alert_items,
+                    "alert_details": alert_details,
+                    "alert_area_name": alert_area_name,
+                    "alert_area_name_sv": alert["areaName"].get("sv"),
+                    "alert_area_name_en": alert["areaName"].get("en"),
                     "details": details,
                     "description_items": description_items,
                     "area": ", ".join(valid_areas),
@@ -850,12 +806,17 @@ class SmhiAlertCoordinator(DataUpdateCoordinator):
 
                 messages.append(msg)
 
-        alerts_count = warnings_count + (messages_count if self.include_messages else 0)
+        # Positive counts remain usable as lower bounds. Null and unknown avoid
+        # turning incomplete coverage into an apparent all-clear for automations.
+        alerts_count = warnings_count + messages_count
         derived = {
-            "warnings_count": warnings_count,
-            "messages_count": messages_count,
-            "alerts_count": alerts_count,
-            "highest_severity": highest_severity,
+            "warnings_count": warnings_count if complete or warnings_count else None,
+            "messages_count": messages_count
+            if complete or messages_count or not self.include_messages
+            else None,
+            "alerts_count": alerts_count if complete or alerts_count else None,
+            "highest_severity": highest_severity if complete or alerts_count else None,
+            "data_quality": "complete" if complete else "partial",
         }
 
         # Sort messages by severity (most severe first): RED > ORANGE > YELLOW > MESSAGE
@@ -864,8 +825,13 @@ class SmhiAlertCoordinator(DataUpdateCoordinator):
 
         def _time_key(msg: dict[str, Any]) -> float:
             value = msg.get("start_raw") or msg.get("published_raw")
-            parsed = dt_util.parse_datetime(value) if isinstance(value, str) else None
-            return parsed.timestamp() if parsed else 0.0
+            try:
+                parsed = (
+                    dt_util.parse_datetime(value) if isinstance(value, str) else None
+                )
+                return parsed.timestamp() if parsed else 0.0
+            except (OverflowError, OSError, ValueError):
+                return 0.0
 
         messages_sorted = sorted(
             messages,
@@ -960,32 +926,17 @@ class SmhiAlertCoordinator(DataUpdateCoordinator):
         y = (lat_r - lat0_r) * R
         return x, y
 
-    def _point_in_polygon(
-        self,
-        point_xy: tuple[float, float],
-        poly_lonlat_rings: list[list[list[float]]],
-        center_lon: float,
-        center_lat: float,
-    ) -> bool:
-        # Only consider outer ring for inclusion; ignore holes for simplicity
-        if not poly_lonlat_rings:
-            return False
-        outer = poly_lonlat_rings[0]
-        if not outer:
-            return False
-        x, y = point_xy
+    @staticmethod
+    def _inside_ring(lon: float, lat: float, ring: list[list[float]]) -> bool:
+        """Ray casting. The local projection preserves inside/outside."""
         inside = False
-        # Ray casting
-        for i in range(len(outer)):
-            lon_i, lat_i = outer[i]
-            lon_j, lat_j = outer[i - 1] if i > 0 else outer[-1]
-            xi, yi = self._project(lon_i, lat_i, center_lon, center_lat)
-            xj, yj = self._project(lon_j, lat_j, center_lon, center_lat)
-            intersect = ((yi > y) != (yj > y)) and (
-                x < (xj - xi) * (y - yi) / (yj - yi + 1e-12) + xi
-            )
-            if intersect:
+        x1, y1 = ring[-1]
+        for x2, y2 in ring:
+            if (y1 > lat) != (y2 > lat) and lon < (x2 - x1) * (lat - y1) / (
+                y2 - y1
+            ) + x1:
                 inside = not inside
+            x1, y1 = x2, y2
         return inside
 
     def _distance_point_to_segment(
@@ -1013,32 +964,17 @@ class SmhiAlertCoordinator(DataUpdateCoordinator):
         radius_m: float,
         poly_coords: list[list[list[float]]],
     ) -> bool:
-        px, py = self._project(center_lon, center_lat, center_lon, center_lat)
-        if self._point_in_polygon((px, py), poly_coords, center_lon, center_lat):
-            return True
-        # Min distance to outer ring
-        outer = poly_coords[0] if poly_coords else []
-        if len(outer) < 2:
+        if not poly_coords:
             return False
-        min_d = 1e20
-        prev = None
-        for pt in outer:
-            if prev is None:
-                prev = pt
-                continue
-            ax, ay = self._project(prev[0], prev[1], center_lon, center_lat)
-            bx, by = self._project(pt[0], pt[1], center_lon, center_lat)
-            d = self._distance_point_to_segment(px, py, ax, ay, bx, by)
-            if d < min_d:
-                min_d = d
-            prev = pt
-        # Close ring
-        ax, ay = self._project(outer[-1][0], outer[-1][1], center_lon, center_lat)
-        bx, by = self._project(outer[0][0], outer[0][1], center_lon, center_lat)
-        d = self._distance_point_to_segment(px, py, ax, ay, bx, by)
-        if d < min_d:
-            min_d = d
-        return min_d <= radius_m
+        if self._inside_ring(center_lon, center_lat, poly_coords[0]) and not any(
+            self._inside_ring(center_lon, center_lat, hole) for hole in poly_coords[1:]
+        ):
+            return True
+        # A disk centered in a hole can still reach the warning area.
+        return any(
+            self._linestring_within_radius(center_lon, center_lat, radius_m, ring)
+            for ring in poly_coords
+        )
 
     def _linestring_within_radius(
         self,
@@ -1049,20 +985,16 @@ class SmhiAlertCoordinator(DataUpdateCoordinator):
     ) -> bool:
         if not line_coords or len(line_coords) < 2:
             return False
-        px, py = self._project(center_lon, center_lat, center_lon, center_lat)
-        min_d = 1e20
-        prev = None
-        for pt in line_coords:
-            if prev is None:
-                prev = pt
-                continue
-            ax, ay = self._project(prev[0], prev[1], center_lon, center_lat)
-            bx, by = self._project(pt[0], pt[1], center_lon, center_lat)
-            d = self._distance_point_to_segment(px, py, ax, ay, bx, by)
-            if d < min_d:
-                min_d = d
-            prev = pt
-        return min_d <= radius_m
+        ax, ay = self._project(*line_coords[0], center_lon, center_lat)
+        for point in line_coords[1:]:
+            bx, by = self._project(*point, center_lon, center_lat)
+            if (
+                self._distance_point_to_segment(0.0, 0.0, ax, ay, bx, by)
+                <= radius_m + 1e-8
+            ):
+                return True
+            ax, ay = bx, by
+        return False
 
     def _get_event_color(self, code):
         """Return color code based on severity code."""
@@ -1072,7 +1004,7 @@ class SmhiAlertCoordinator(DataUpdateCoordinator):
             "YELLOW": "#FFFF00",
             "MESSAGE": "#FFFFFF",
         }
-        return code_map.get(code, "#FFFFFF")
+        return code_map.get(code)
 
     def _format_notice(self, msg):
         """Format the notice string."""

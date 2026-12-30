@@ -2,7 +2,6 @@
 
 import asyncio
 from datetime import UTC, datetime, time, timedelta
-from email.utils import parsedate_to_datetime
 import logging
 import math
 from typing import Any, TypedDict
@@ -15,6 +14,13 @@ from homeassistant.helpers import aiohttp_client
 from homeassistant.helpers.event import async_track_point_in_utc_time
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 from homeassistant.util import dt as dt_util
+
+from .http_utils import (
+    async_read_json,
+    check_limit,
+    check_response,
+    retry_after_seconds,
+)
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -239,7 +245,6 @@ class SmhiFireRiskClient:
             f"lon/{longitude:.6f}/lat/{latitude:.6f}/data.json"
         )
         self._payload: dict[str, Any] | None = None
-        self._retry_at: datetime | None = None
         self._lock = asyncio.Lock()
 
     def parse_cached(self, now: datetime) -> FireRiskData:
@@ -249,8 +254,6 @@ class SmhiFireRiskClient:
     async def async_get_forecast(self, now: datetime) -> FireRiskData:
         """Return fresh data or raise; a failed fetch never looks like low risk."""
         async with self._lock:
-            if self._retry_at is not None and now < self._retry_at:
-                raise UpdateFailed("Fire risk API rate limit is still active")
             if self._payload is not None:
                 latest = await self._async_get_json(FIRE_RISK_APPROVED_TIME_URL, now)
                 latest_approved = _timestamp(latest.get("approvedTime"))
@@ -274,26 +277,27 @@ class SmhiFireRiskClient:
 
     async def _async_get_json(self, url: str, now: datetime) -> dict[str, Any]:
         try:
+            check_limit(self._session, "Fire risk", now)
             async with self._session.get(
                 url,
                 timeout=ClientTimeout(total=20),
                 headers={"Accept": "application/json"},
             ) as response:
-                if response.status == 429:
-                    self._retry_at = self._retry_time(
-                        response.headers.get("Retry-After"), now
-                    )
-                    raise UpdateFailed("Fire risk API rate limit exceeded")
-                if response.status != 200:
-                    raise UpdateFailed(f"Fire risk API returned HTTP {response.status}")
-                payload = await response.json()
-        except TimeoutError as err:
-            raise UpdateFailed("Timed out fetching fire risk data") from err
-        except ClientError as err:
+                check_response(
+                    self._session,
+                    "Fire risk",
+                    response,
+                    now,
+                    FIRE_RISK_UPDATE_INTERVAL.total_seconds(),
+                )
+                payload = await async_read_json(response)
+        except TimeoutError:
+            raise UpdateFailed("Timed out fetching fire risk data") from None
+        except ClientError:
             # Client errors can include the URL with the user's coordinates.
-            raise UpdateFailed("Unable to fetch fire risk data") from err
-        except ValueError as err:
-            raise UpdateFailed("Invalid fire risk JSON response") from err
+            raise UpdateFailed("Unable to fetch fire risk data") from None
+        except ValueError:
+            raise UpdateFailed("Invalid fire risk JSON response") from None
         if not isinstance(payload, dict):
             raise UpdateFailed("Invalid fire risk response")
         return payload
@@ -301,19 +305,11 @@ class SmhiFireRiskClient:
     @staticmethod
     def _retry_time(value: str | None, now: datetime) -> datetime:
         """Respect seconds or HTTP-date without sleeping inside an update."""
-        try:
-            seconds = float(value)
-            if math.isfinite(seconds):
-                return now + timedelta(seconds=max(1, min(seconds, 86400)))
-        except (TypeError, ValueError):
-            pass
-        try:
-            retry_at = parsedate_to_datetime(value)
-            if retry_at.tzinfo is None:
-                retry_at = retry_at.replace(tzinfo=UTC)
-            return max(now + timedelta(seconds=1), retry_at)
-        except (TypeError, ValueError, OverflowError):
-            return now + FIRE_RISK_UPDATE_INTERVAL
+        return now + timedelta(
+            seconds=retry_after_seconds(
+                value, now, FIRE_RISK_UPDATE_INTERVAL.total_seconds()
+            )
+        )
 
 
 class SmhiFireRiskCoordinator(DataUpdateCoordinator[FireRiskData]):

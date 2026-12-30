@@ -9,6 +9,10 @@ This repository now contains both:
 - The Home Assistant integration (`smhi_alerts`)
 - Seven independent Lovelace cards for official alerts, fire risk, thunderstorm probability, winter weather, wind gusts, precipitation and past weather analysis (bundled in `smhi-alert-card.js`)
 
+**Upgrading an existing installation?** Review the [changes to location attributes,
+automation states and card actions](./MIGRATION.md#warning-sensors-and-existing-automations)
+before updating. Keep a backup of your configuration and card resources.
+
 ## Installation
 
 ### Integration with HACS (recommended)
@@ -48,7 +52,42 @@ Manual card types:
 - `custom:smhi-precipitation-card` — precipitation probability and amounts for complete source intervals
 - `custom:smhi-analysis-card` — past precipitation and snow amount changes from SMHI weather analysis
 
+### Warning status and actions
+
+Choose the issued-warning sensor for the correct integration entry. Filters and
+the item limit only affect this card. **Show all** temporarily reveals hidden
+items without changing the sensor, automations or saved dashboard. A warning
+can remain in the feed after its approximate end. Check the
+[official SMHI warnings](https://www.smhi.se/vader/prognoser-och-varningar/varningar-och-meddelanden)
+when the card reports a connection, quality or timing problem.
+
+The card displays when HA last received a response body and when it last
+successfully checked the feed. A successful conditional check can update the
+second time without changing the first. Neither time is the warning's publication
+time. A ten-minute gap or a clock more than five minutes ahead of the browser
+triggers an outdated-data message. This check is local to the display. Data can
+be delayed even when these times look recent.
+
+Older `call-service` actions keep their `service_data`. Use either `data` or
+`service_data` and specify the intended target. Home Assistant handles service
+confirmation. Review previously inactive `perform-action` settings in the editor
+before enabling them. For YAML, review **all three gestures** before setting
+`actions_reviewed: true`. Review again after any manual change to the YAML.
+An empty `target: {}` leaves the destination in the service data intact.
+Conflicting destinations are rejected. A saved empty gesture (`{}`) opens
+more info. An omitted hold or double-tap action inherits the tap action.
+Set `action: none` to disable a gesture.
+Saved URL actions still support HTTP links to local services. Prefer HTTPS
+for external links. Dashboard navigation stays on the Home Assistant origin.
+
 ### Map configuration
+Before enabling a map, choose a tile service you trust. It can receive your IP
+address, the origin and the viewed map area. Avoid private keys in tile URLs.
+Custom attribution is shown as plain text. A same-origin tile server is supported.
+The card can load Lit 3.1.0 from unpkg when HA does not expose it globally.
+Maps also use Leaflet 1.9.4 from unpkg. Blocking these resources may prevent
+the cards or maps from loading.
+
 Enable **Show map (geometry)** in the card editor to display the affected warning area. The integration option **Include geometry (map polygons)** must also be enabled for the selected SMHI Alerts entry.
 
 The card uses OpenStreetMap by default and includes the required attribution. The following optional settings are available when you want to use another XYZ tile provider:
@@ -79,6 +118,19 @@ If needed, add it manually via **Settings > Devices & Services > Add Integration
 
 > [!WARNING]
 > It is not recommended to select all districts, as this may generate large sensor attributes and impact recorder/storage performance.
+
+### Location and support data
+
+The national warning feed is filtered locally. District mode never publishes
+the filter coordinates. Coordinate mode only includes them after explicit opt-in.
+Each enabled point forecast or analysis sends the chosen latitude and longitude
+to SMHI with six decimal places and can expose a nearby model grid point in HA.
+Snow depth uses the selected station. Distance from home is calculated locally.
+
+For support, inspect the integration diagnostics and share only the relevant
+fields from `data`. HA adds other sections, including internal identifiers in
+`setup_times`. Redact old entity IDs, locations, logs, screenshots, map URLs,
+keys and installation identifiers before sharing anything.
 
 ### Optional local fire risk
 
@@ -390,8 +442,9 @@ Source: [SMHI MESAN point analyses](https://opendata.smhi.se/metanalys/mesan2gv3
 
 ### Development checks
 
-Use Python 3.14 and Node.js 22 or newer. In a virtual environment, install
-`requirements-test.txt`, then run:
+Use Python 3.14.2 or later in the 3.14 series and Node.js 22 or newer.
+Install `requirements-test.txt` in a fresh virtual environment. The official
+`pytest-homeassistant` plugin loads automatically.
 
 ```sh
 python -m pytest -q
@@ -402,10 +455,13 @@ node --input-type=module --check < custom_components/smhi_alerts/www/smhi-alert-
 
 The regression suite mocks external requests and includes real Home Assistant
 config-entry setup, options, reload and unload, API parsing/cache failures and
-card behavior. The pinned test harness uses Home Assistant 2026.1.2; runtime
-verification should also be performed on the target Home Assistant version.
+card behavior. The tests use Home Assistant 2026.12.2 and check that
+`orjson` imports resolve to `meteorjson`. Verify runtime behavior separately
+on the target Home Assistant version.
 
 ## Release assets and versioning
+See the [validation and branch safeguards](./docs/p1-ci.md) for the release workflow.
+
 Each GitHub release in this repository publishes:
 - `smhi_alerts.zip` for integration installation
 
