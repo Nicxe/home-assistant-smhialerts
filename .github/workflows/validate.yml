@@ -10,52 +10,67 @@ permissions:
   contents: read
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}
+  # Never interrupt an in-progress release between tag creation and draft upload.
+  cancel-in-progress: ${{ github.event_name != 'push' || github.ref == 'refs/heads/dev' }}
 
 jobs:
   test_integration:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
-        uses: actions/checkout@v5
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
       - name: Set up Python
-        uses: actions/setup-python@v7
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
         with:
           python-version: "3.14"
           cache: pip
           cache-dependency-path: requirements-test.txt
       - name: Set up Node.js for card regressions
-        uses: actions/setup-node@v5
+        uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
         with:
           node-version: "22"
       - name: Install test dependencies
         run: python -m pip install -r requirements-test.txt
       - name: Check Python style
         run: |
-          ruff check custom_components/smhi_alerts conftest.py
-          ruff format --check custom_components/smhi_alerts conftest.py
+          ruff check custom_components/smhi_alerts conftest.py .github/scripts
+          ruff format --check custom_components/smhi_alerts conftest.py .github/scripts
+      - name: Test release safeguards in temporary repositories
+        run: python -m unittest discover -s .github/scripts
       - name: Test integration and card
         run: python -m pytest -q
 
   validate:
-    uses: nicxe/.github/.github/workflows/reusable-validate-integration.yml@main
-    with:
-      hacs_category: "integration"
-      run_hassfest: true
-    secrets: inherit
+    uses: ./.github/workflows/validate-integration.yml
 
   check_card_syntax:
     runs-on: ubuntu-latest
 
     steps:
       - name: Checkout
-        uses: actions/checkout@v5
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
 
       - name: Set up Node.js
-        uses: actions/setup-node@v5
+        uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
         with:
           node-version: "22"
 
       - name: Check card syntax
         run: node --input-type=module --check < custom_components/smhi_alerts/www/smhi-alert-card.js
+
+  release:
+    needs: [test_integration, validate, check_card_syntax]
+    if: >-
+      github.event_name == 'push' && !github.event.deleted &&
+      needs.test_integration.result == 'success' && needs.validate.result == 'success' &&
+      needs.check_card_syntax.result == 'success' &&
+      (github.ref == 'refs/heads/beta' || github.ref == 'refs/heads/main')
+    permissions:
+      contents: write
+      issues: write
+    uses: ./.github/workflows/release.yml

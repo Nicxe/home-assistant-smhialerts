@@ -36,6 +36,12 @@ const FIRE_RISK_VALUES = {
 };
 const THUNDER_SOURCE_KIND = 'local_thunder_probability_forecast';
 
+const ALERT_SOURCE = 'issued_warnings';
+const WARNINGS_URL = 'https://www.smhi.se/vader/prognoser-och-varningar/varningar-och-meddelanden';
+const isLegacyAlertSource = (attrs) => attrs?.source_kind === undefined
+  && Array.isArray(attrs?.messages) && Number.isInteger(attrs.alerts_count)
+  && typeof attrs.highest_severity === 'string';
+
 const normalizeMapTileConfig = (config) => {
   const tileUrl = String(config.map_tile_url || '').trim();
   const attribution = String(config.map_tile_attribution || '').trim();
@@ -61,7 +67,8 @@ const normalizeMapTileConfig = (config) => {
     }
 
     const isSameOrigin = parsedUrl.origin === window.location.origin;
-    if (parsedUrl.protocol !== 'https:' && !isSameOrigin) {
+    if (parsedUrl.username || parsedUrl.password
+      || (parsedUrl.protocol !== 'https:' && !(isSameOrigin && parsedUrl.protocol === 'http:'))) {
       throw new Error('Custom map tile URL must use HTTPS or be same-origin.');
     }
     if (!attribution) {
@@ -91,6 +98,7 @@ class SmhiAlertCard extends LitElement {
     hass: {},
     config: {},
     _expanded: {},
+    _showAll: {state: true},
     _actionError: {state: true},
   };
 
@@ -318,6 +326,7 @@ class SmhiAlertCard extends LitElement {
     .geo-map .leaflet-bottom { z-index: 1000 !important; }
     .geo-map .leaflet-control { z-index: 1000 !important; }
     .map-status {
+      z-index: 1;
       position: absolute;
       inset: 0;
       display: flex;
@@ -367,12 +376,19 @@ class SmhiAlertCard extends LitElement {
       padding: 8px var(--smhi-alert-outer-padding, 0px);
     }
 
-    .warning-status {
+    .source, .warning-status {
       padding: 6px var(--smhi-alert-outer-padding, 0px);
       overflow-wrap: anywhere;
       line-height: 1.4;
-      font-weight: 600;
     }
+    .source { color: var(--secondary-text-color); font-size: 0.9em; }
+    .source a { color: var(--primary-text-color); }
+    .warning-status { font-weight: 600; }
+    .warning-status button { color: var(--primary-text-color); background: var(--card-background-color);
+      padding: 6px; border: 1px solid var(--divider-color); border-radius: 6px; cursor: pointer; }
+    .alert.sev-unknown { --smhi-accent: var(--secondary-text-color); }
+    .alert:not(.compact) .district { white-space: normal; overflow-wrap: anywhere; }
+    .content:only-child { grid-column: 1 / -1; }
 
     /* Editor-only controls */
     .meta-fields { margin: 12px 0; padding: 0 12px; }
@@ -387,15 +403,25 @@ class SmhiAlertCard extends LitElement {
   constructor() {
     super();
     this._maps = new Map();
+    this._mapRevision = 0;
+  }
+
+  connectedCallback() {
+    super.connectedCallback();
+    // Time windows can change without an entity update, including during an outage.
+    this._clockTimer = setInterval(() => this.requestUpdate(), 60000);
+    this.requestUpdate();
   }
 
   disconnectedCallback() {
     super.disconnectedCallback();
+    clearInterval(this._clockTimer);
     this._cancelActions();
     this._clearMaps();
   }
 
   _clearMaps() {
+    this._mapRevision++;
     for (const [, entry] of this._maps.entries()) {
       try {
         entry?.map?.remove?.();
@@ -407,7 +433,7 @@ class SmhiAlertCard extends LitElement {
   }
 
   setConfig(config) {
-    if (!config.entity) {
+    if (typeof config.entity !== 'string') {
       throw new Error('You must specify an entity.');
     }
     const normalized = this._normalizeConfig(config);
@@ -417,9 +443,12 @@ class SmhiAlertCard extends LitElement {
         || this.config.map_tile_attribution !== normalized.map_tile_attribution
         || this.config.map_tile_max_zoom !== normalized.map_tile_max_zoom
       );
-    if (tileConfigChanged) this._clearMaps();
     this._cancelActions();
     this._actionError = null;
+    this._showAll = false;
+    if (tileConfigChanged || !normalized.show_map || normalized.entity !== this.config?.entity
+      || normalized.map_zoom_controls !== this.config?.map_zoom_controls
+      || normalized.map_scroll_wheel !== this.config?.map_scroll_wheel) this._clearMaps();
     this.config = normalized;
     this._expanded = {};
   }
@@ -428,7 +457,9 @@ class SmhiAlertCard extends LitElement {
     const customUrl = this.config?.map_tile_url;
     return {
       url: customUrl || OSM_TILE_URL,
-      attribution: customUrl ? this.config.map_tile_attribution : OSM_ATTRIBUTION,
+      // Leaflet accepts HTML here. Keep our static OSM link, treat user attribution as text.
+      attribution: customUrl ? this.config.map_tile_attribution
+        .replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;') : OSM_ATTRIBUTION,
       maxZoom: this.config?.map_tile_max_zoom ?? DEFAULT_MAP_TILE_MAX_ZOOM,
     };
   }
@@ -440,11 +471,8 @@ class SmhiAlertCard extends LitElement {
     // If we return 0 here, Lovelace can drop the card entirely from the editor UI.
     if (!this.hass) return header + 1;
 
-    const messages = this._visibleMessages();
-    const count = Array.isArray(messages) ? messages.length : 0;
-
-    // When empty, only reserve a row for the empty message when it is enabled.
-    return header + (count > 0 ? count : (this._showEmptyMessage() ? 1 : 0));
+    const {messages, status} = this._warningData();
+    return header + (messages.length || status || this._showEmptyMessage() ? Math.max(1, this._visibleMessages(messages).length) : 0);
   }
 
   /**
@@ -465,20 +493,48 @@ class SmhiAlertCard extends LitElement {
     };
   }
 
-  _messages() {
-    if (!this.hass || !this.config) return [];
-    const stateObj = this.hass.states?.[this.config.entity];
-    return stateObj ? stateObj.attributes?.messages || [] : [];
+  _outdated(checked) {
+    // Two missed five-minute checks or a clock skew of more than one poll.
+    // This is a display safeguard only. It never dismisses an issued warning.
+    if (!checked) return false;
+    const age = Date.now() - checked.getTime();
+    return age >= 10 * 60000 || age < -5 * 60000;
   }
 
-  _visibleMessages() {
-    const messages = this._messages();
-    if (!Array.isArray(messages)) return [];
+  _warningData() {
+    if (!this.config?.entity) return {messages: [], status: 'select_source'};
+    const state = this.hass?.states?.[this.config.entity];
+    if (!state) return {messages: [], status: 'missing'};
+    const attrs = state.attributes;
+    const disconnected = this.hass.connected === false || state.state === 'unavailable';
+    const unavailable = disconnected ? 'unavailable'
+      : state.state === 'unknown' && attrs?.data_quality !== 'partial' ? 'unknown_state' : null;
+    const legacy = isLegacyAlertSource(attrs);
+    if (!legacy && attrs?.source_kind !== ALERT_SOURCE) {
+      return {messages: [], status: unavailable || 'invalid_source'};
+    }
+    const checked = this._parseDate(legacy ? attrs.last_update : attrs.last_checked);
+    if (!Array.isArray(attrs.messages)) return {messages: [], status: unavailable || 'partial', checked};
+    const messages = attrs.messages.filter(item => item && typeof item === 'object'
+      && [item.event, item.descr, item.area_name, item.area, item.details]
+        .some(value => typeof value === 'string' && value.trim()));
+    const partial = (messages.length && !['Varning', 'Alert'].includes(state.state))
+      || (!legacy && (attrs.data_quality !== 'complete' || !checked))
+      || messages.length !== attrs.messages.length || attrs.alerts_count !== messages.length
+      || (!messages.length && (!['No Alerts', 'Inga varningar'].includes(state.state)
+        || (attrs.highest_severity != null && attrs.highest_severity !== 'NONE')));
+    // An unavailable entity may still carry older attributes. Only present dated snapshots as such.
+    if (unavailable) return {messages: checked ? messages : [], checked, status: unavailable};
+    if (this._outdated(checked)) return {messages, checked, status: 'outdated'};
+    return {messages, checked, status: partial ? 'partial' : null};
+  }
+
+  _visibleMessages(messages = this._warningData().messages) {
     const cfg = this.config || {};
     const filterSev = (cfg.filter_severities || []).map((s) => String(s).toUpperCase());
     const filterAreas = (cfg.filter_areas || []).map((s) => String(s).toLowerCase());
 
-    const filtered = messages.filter((m) => {
+    const filtered = this._showAll ? messages : messages.filter((m) => {
       const code = String(m.code || '').toUpperCase();
       const area = String(m.area || '').toLowerCase();
       const sevOk = filterSev.length === 0 || filterSev.includes(code);
@@ -503,7 +559,7 @@ class SmhiAlertCard extends LitElement {
     });
 
     const max = Number(cfg.max_items || 0);
-    return max > 0 ? sorted.slice(0, max) : sorted;
+    return !this._showAll && max > 0 ? sorted.slice(0, max) : sorted;
   }
 
   _severityRank(item) {
@@ -533,7 +589,7 @@ class SmhiAlertCard extends LitElement {
 
   _iconTemplate(item) {
     if (item.code === 'MESSAGE') {
-      const event = item.event.trim().toLowerCase();
+      const event = String(item.event || '').trim().toLowerCase();
       if (event === 'brandrisk' || event === 'fire risk') {
         return html`<img class="icon" src="${fireIcon}" alt="fire risk" @error=${(e) => this._handleIconError(e, 'fire.svg')} />`;
       } else if (event === 'risk för vattenbrist' || event === 'risk for water shortage') {
@@ -559,7 +615,13 @@ class SmhiAlertCard extends LitElement {
     if (!this.hass || !this.config) return html``;
     const stateObj = this.hass.states?.[this.config.entity];
     const t = this._t.bind(this);
-    const messages = this._visibleMessages();
+    const {messages: all, status, checked} = this._warningData();
+    const messages = this._visibleMessages(all);
+    const hidden = all.length - messages.length;
+    const stale = status === 'unavailable' || status === 'unknown_state' || status === 'outdated';
+    const visible = status || messages.length || hidden || this._showEmptyMessage();
+    const received = stateObj?.attributes?.source_kind === ALERT_SOURCE
+      ? this._parseDate(stateObj.attributes.last_received) : null;
 
     const header = this._showHeader()
       ? (this.config.title || stateObj?.attributes?.friendly_name || 'SMHI')
@@ -567,12 +629,27 @@ class SmhiAlertCard extends LitElement {
 
     return html`
       <ha-card .header=${header}>
+        ${status ? html`<div class="warning-status" role="status">
+          ${t(status)} ${['missing', 'invalid_source'].includes(status) ? this.config.entity : ''}
+          ${stale && all.length ? t('last_known') : ''}
+        </div>` : ''}
         ${this._actionError ? html`<div class="warning-status" role="alert">${t(this._actionError)}</div>` : ''}
-        ${messages.length === 0
-          ? (this._showEmptyMessage()
-            ? html`<div class="empty">${t('no_alerts')}</div>`
-            : html``)
-          : html`<div class="alerts">${this._renderGrouped(messages)}</div>`}
+        ${hidden || (this._showAll && all.length) ? html`<div class="warning-status">
+          ${!messages.length ? t('filtered') : ''}
+          ${hidden ? html`${t('hidden')} ${hidden}` : ''}
+          <button type="button" @click=${() => { this._showAll = !this._showAll; }}>
+            ${t(this._showAll ? 'restore_filters' : 'show_all')}
+          </button>
+        </div>` : ''}
+        ${!status && !all.length && this._showEmptyMessage()
+          ? html`<div class="empty">${t('no_alerts')}</div>` : ''}
+        ${messages.length ? html`<div class="alerts">${this._renderGrouped(messages)}</div>` : ''}
+        ${visible ? html`<div class="source">
+          <a href=${WARNINGS_URL} target="_blank" rel="noopener noreferrer">${t('source')}</a>
+          ${received ? html`· ${t('received')} ${this._fmtTs(received)}` : ''}
+          · ${t('checked')} ${checked ? this._fmtTs(checked) : t('unknown')}.
+          ${t('source_note')}
+        </div>` : ''}
         ${this._renderEditorMetaControls?.() || html``}
       </ha-card>
     `;
@@ -583,7 +660,7 @@ class SmhiAlertCard extends LitElement {
     if (groupBy === 'none') {
       return messages.map((item, idx) => this._renderAlert(item, idx));
     }
-    const groups = {};
+    const groups = Object.create(null);
     const getKey = (m) => {
       if (groupBy === 'area') return m.area || '—';
       if (groupBy === 'type') return m.event || '—';
@@ -609,7 +686,7 @@ class SmhiAlertCard extends LitElement {
     return keys.map((key) => html`
       <div class="area-group">
         <div class="meta" style="margin: 0;">${key}</div>
-        ${groups[key].map((item, idx) => this._renderAlert(item, idx))}
+        ${groups[key].map(item => this._renderAlert(item, messages.indexOf(item)))}
       </div>
     `);
   }
@@ -633,7 +710,7 @@ class SmhiAlertCard extends LitElement {
     const t = this._t.bind(this);
     const code = String(item.code || '').toUpperCase();
     const sevClass =
-      code === 'RED' ? 'sev-red' : code === 'ORANGE' ? 'sev-orange' : code === 'YELLOW' ? 'sev-yellow' : 'sev-message';
+      code === 'RED' ? 'sev-red' : code === 'ORANGE' ? 'sev-orange' : code === 'YELLOW' ? 'sev-yellow' : code === 'MESSAGE' ? 'sev-message' : 'sev-unknown';
     const sevBgClass = this.config?.severity_background ? 'bg-severity' : '';
     const showIcon = this.config.show_icon !== false;
     const { inlineKeys, detailsKeys } = this._splitMetaOrder(this.config?.meta_order);
@@ -643,12 +720,8 @@ class SmhiAlertCard extends LitElement {
     const hasStored = Object.prototype.hasOwnProperty.call(this._expanded || {}, alertKey);
     const expanded = hasStored ? !!this._expanded[alertKey] : false;
 
-    const mkTextBlock = () => {
-      if (this.config.show_text === false) return null;
-      const txt = this._detailsText(item);
-      if (!txt) return null;
-      return this._formatDetailsText(txt);
-    };
+    const details = this.config.show_text !== false ? this._descriptionBlocks(item) : null;
+    const mkTextBlock = () => details;
 
     const mkMapBlock = () => {
       if (!this.config?.show_map) return null;
@@ -690,18 +763,19 @@ class SmhiAlertCard extends LitElement {
           : null;
       }
       if (key === 'severity') {
-        return (this.config.show_severity !== false && item.severity)
+        return (this.config.show_severity !== false && item.severity
+          && !(this.config.show_level !== false && item.level === item.severity && this.config.meta_order.includes('level')))
           ? html`<span><b>${t('severity')}:</b> ${item.severity}</span>`
           : null;
       }
       if (key === 'published') {
-        return (this.config.show_published !== false && item.published)
-          ? html`<span><b>${t('published')}:</b> ${this._fmtTs(item.published)}</span>`
+        return (this.config.show_published !== false && (item.published_raw || item.published))
+          ? html`<span><b>${t('published')}:</b> ${this._fmtTs(item.published_raw || item.published)}</span>`
           : null;
       }
       if (key === 'period') {
         return (this.config.show_period !== false && (item.start || item.end))
-          ? html`<span><b>${t('period')}:</b> ${this._fmtTs(item.start)} – ${this._fmtEnd(item.end)}</span>`
+          ? html`<span><b>${t('period')}:</b> ${this._fmtTs(item.start_raw || item.start)} – ${item.end_is_open_ended ? t('open_end') : this._fmtEnd(item.end_raw || item.end)}</span>`
           : null;
       }
       return null;
@@ -749,7 +823,7 @@ class SmhiAlertCard extends LitElement {
       for (const k of keys) {
         if (k === 'divider') continue;
         if (k === 'text') {
-          if (this.config.show_text !== false && !!this._detailsText(item)) return true;
+          if (details) return true;
           continue;
         }
         if (k === 'map') {
@@ -771,7 +845,7 @@ class SmhiAlertCard extends LitElement {
         class="alert ${sevClass} ${sevBgClass} ${isCompact ? 'compact' : ''}"
         role="button"
         tabindex="0"
-        aria-label="${item.area || ''}"
+        aria-label="${item.area_name || item.area || item.event || t('unknown')}"
         @pointerdown=${(e) => this._onPointerDown(e, item)}
         @pointercancel=${() => this._cancelActions()}
         @pointerleave=${() => this._cancelPress()}
@@ -782,7 +856,7 @@ class SmhiAlertCard extends LitElement {
         ${showIcon ? html`<div class="icon-col ${isCompact ? 'compact' : ''}">${this._iconTemplate(item)}</div>` : html``}
         <div class="content ${isCompact ? 'compact' : ''}">
           <div class="title">
-            <div class="district ${isCompact ? 'compact' : ''}">${item.descr || item.area || item.event || ''}</div>
+            <div class="district ${isCompact ? 'compact' : ''}">${item.area_name || item.descr || item.area || item.event || t('unknown')}</div>
             ${expandable ? html`
               <div class="toggle-col ${isCompact ? 'compact' : ''}">
                 <div
@@ -807,6 +881,9 @@ class SmhiAlertCard extends LitElement {
               </div>
             ` : html``}
           </div>
+          ${item.area_name && item.descr && item.descr !== item.area_name ? html`<div>${item.descr}</div>` : ''}
+          ${!this._severityRank(item) ? html`<strong>${t('unknown_level')}</strong>` : ''}
+          ${this._periodStatus(item)}
           ${inlineBlocks.length > 0 ? html`${inlineBlocks}` : html``}
           ${expandable
             ? html`
@@ -821,16 +898,35 @@ class SmhiAlertCard extends LitElement {
       </div>`;
   }
 
-  _detailsText(item) {
-    // Prefer details; fall back to descr; ensure string
-    const primary = item?.details;
-    const fallback = item?.descr;
-    const text = (primary && String(primary).trim().length > 0)
-      ? String(primary)
-      : (fallback && String(fallback).trim().length > 0)
-        ? String(fallback)
-        : '';
-    return text || '';
+  _periodStatus(item) {
+    const state = this.hass.states[this.config.entity];
+    if (this.hass.connected === false || state.state === 'unavailable'
+      || (state.state === 'unknown' && state.attributes?.data_quality !== 'partial')) return '';
+    if (this._outdated(this._parseDate(state.attributes?.last_checked || state.attributes?.last_update))) return '';
+    const start = this._parseDate(item.start_raw || item.start);
+    const end = item.end_is_open_ended ? null : this._parseDate(item.end_raw || item.end);
+    const now = Date.now();
+    const status = end && now >= end.getTime() ? 'elapsed' : !start ? null
+      : start.getTime() > now ? 'upcoming' : end || item.end_is_open_ended ? 'ongoing' : null;
+    return status ? html`<strong>${this._t(status)}</strong>` : '';
+  }
+
+  _descriptionBlocks(item) {
+    const section = (rows, fallback) => {
+      const entries = Array.isArray(rows) ? rows.filter(row => row?.title || row?.text) : [];
+      if (!entries.length) return fallback ? this._formatDetailsText(fallback) : null;
+      return html`<div class="details-text">${entries.map(row => html`
+        <div class="details-section">
+          ${row.title ? html`<div class="details-heading">${row.title}</div>` : ''}
+          <div class="md-text">${row.text || ''}</div>
+        </div>`)}
+      </div>`;
+    };
+    const general = section(item.alert_description_items, item.alert_details);
+    const local = section(item.description_items, item.details || (!general && item.descr));
+    if (!general) return local;
+    return html`<strong>${this._t('general')} ${item.alert_area_name || ''}</strong>${general}
+      ${local ? html`<strong>${this._t('local')} ${item.area_name || item.area}</strong>${local}` : ''}`;
   }
 
   _normalizeMultiline(value) {
@@ -1118,7 +1214,12 @@ class SmhiAlertCard extends LitElement {
   }
 
   _alertKey(item, idx) {
-    return `${String(item.code || '')}-${String(item.area || '')}-${String(item.start || item.published || idx)}`;
+    const validId = id => Number.isSafeInteger(id) || (typeof id === 'string' && id.trim());
+    const identity = validId(item.alert_id) && validId(item.warning_area_id)
+      ? ['id', item.alert_id, item.warning_area_id]
+      : ['legacy', item.alert_id, item.warning_area_id, item.area_name, item.area, item.event,
+        item.start || item.published, idx];
+    return JSON.stringify([this.config.entity, ...identity]);
   }
 
   _fmtTs(value) {
@@ -1135,7 +1236,7 @@ class SmhiAlertCard extends LitElement {
     if (!value) return '';
     const date = this._parseDate(value);
     if (!date) return String(value);
-    const locale = (this.hass?.language || 'en').toLowerCase();
+    const locale = this.hass?.locale?.language || this.hass?.language || 'en';
     const format = this.config?.date_format || 'locale';
     if (format === 'weekday_time') {
       return this._formatDateParts(
@@ -1161,16 +1262,22 @@ class SmhiAlertCard extends LitElement {
         { hour: '2-digit', minute: '2-digit' },
       );
     }
-    return date.toLocaleString(locale);
+    return date.toLocaleString(locale, this._dateOptions());
+  }
+
+  _dateOptions() {
+    const locale = this.hass?.locale;
+    return {
+      timeZone: locale?.time_zone === 'local' ? undefined : this.hass?.config?.time_zone,
+      hourCycle: locale?.time_format === '12' ? 'h12' : locale?.time_format === '24' ? 'h23' : undefined,
+    };
   }
 
   _formatDateParts(date, locale, dateOptions, timeOptions) {
-    const safeTimeOptions = timeOptions ? { ...timeOptions } : null;
-    if (safeTimeOptions && !Object.prototype.hasOwnProperty.call(safeTimeOptions, 'hour12')) {
-      safeTimeOptions.hour12 = false;
-    }
+    const options = this._dateOptions();
+    const safeTimeOptions = timeOptions && {...options, ...timeOptions};
     const dateStr = dateOptions
-      ? new Intl.DateTimeFormat(locale, dateOptions).format(date)
+      ? new Intl.DateTimeFormat(locale, {...options, ...dateOptions}).format(date)
       : '';
     const timeStr = safeTimeOptions
       ? new Intl.DateTimeFormat(locale, safeTimeOptions).format(date)
@@ -1212,49 +1319,43 @@ class SmhiAlertCard extends LitElement {
   }
 
   _maybeInitMaps() {
-    if (!this.config?.show_map) return;
-    if (!this.renderRoot) return;
+    if (!this.config?.show_map || !this.renderRoot || !this.isConnected) {
+      this._clearMaps();
+      return;
+    }
+    const revision = ++this._mapRevision;
+    const visible = new Map();
+    this._visibleMessages().forEach((item, index) => {
+      if (!item.geometry) return;
+      const key = this._alertKey(item, index);
+      const element = this.renderRoot.querySelector('#smhi-alert-map-' + this._sanitizeDomId(key));
+      if (element) visible.set(key, {element, item});
+    });
 
-    const messages = this._visibleMessages();
-    const { inlineKeys, detailsKeys } = this._splitMetaOrder(this.config?.meta_order);
-    const mapInInline = inlineKeys.includes('map');
-    const mapInDetails = detailsKeys.includes('map');
-    const activeKeys = new Set();
-    for (let i = 0; i < messages.length; i++) {
-      const item = messages[i];
-      const key = this._alertKey(item, i);
-      const expanded = !!this._expanded?.[key];
-      const mapVisible = (mapInInline || (mapInDetails && expanded));
-      if (!mapVisible) continue;
-      if (!item?.geometry) continue;
-      const mapId = `smhi-alert-map-${this._sanitizeDomId(key)}`;
-      const el = this.renderRoot.querySelector(`#${mapId}`);
-      if (!el) continue;
-      activeKeys.add(key);
-      this._ensureLeafletAndRenderMap(key, el, item.geometry, String(item.code || '').toUpperCase()).catch(() => {
-        const statusEl = this.renderRoot?.querySelector?.(`#smhi-alert-map-status-${this._sanitizeDomId(key)}`);
-        if (statusEl) {
-          statusEl.textContent = this._t('map_failed');
-          statusEl.classList.add('show');
+    // Lit may reuse containers in a different order. Free old maps before reusing *any* node.
+    for (const [key, entry] of this._maps) {
+      if (visible.get(key)?.element === entry.container) continue;
+      try { entry.map.remove(); } catch {}
+      this._maps.delete(key);
+    }
+    for (const [key, {element, item}] of visible) {
+      const current = () => revision === this._mapRevision && this.isConnected && element.isConnected;
+      this._ensureLeafletAndRenderMap(key, element, item.geometry, item.code, current).catch(() => {
+        if (!current()) return;
+        try { this._maps.get(key)?.map.remove(); } catch {}
+        this._maps.delete(key);
+        const status = this.renderRoot.querySelector('#smhi-alert-map-status-' + this._sanitizeDomId(key));
+        if (status) {
+          status.textContent = this._t('map_failed');
+          status.classList.add('show');
         }
       });
-    }
-
-    // Cleanup maps that are no longer rendered (collapsed/filtered away)
-    for (const [key, entry] of this._maps.entries()) {
-      if (activeKeys.has(key)) continue;
-      try {
-        entry?.map?.remove?.();
-      } catch (e) {}
-      this._maps.delete(key);
     }
   }
 
   _sanitizeDomId(value) {
-    // Important: this value is used inside querySelector(`#${id}`).
-    // Characters like ':' and '.' make the selector invalid unless escaped, so we strip them here.
-    // We already prefix with 'smhi-alert-map-' / 'smhi-alert-map-status-' so the final id starts with a letter.
-    return String(value || '').replace(/[^a-zA-Z0-9\-_]/g, '_');
+    // Escape the escape character too, so different IDs cannot collapse into one DOM id.
+    return String(value).replace(/[^a-zA-Z0-9-]/gu, char => '_' + char.codePointAt(0).toString(16) + '_');
   }
 
   _severityStyle(code) {
@@ -1263,7 +1364,8 @@ class SmhiAlertCard extends LitElement {
       c === 'RED' ? 'var(--smhi-alert-red, var(--error-color, #e74c3c))'
       : c === 'ORANGE' ? 'var(--smhi-alert-orange, #e67e22)'
       : c === 'YELLOW' ? 'var(--smhi-alert-yellow, #f1c40f)'
-      : 'var(--smhi-alert-message, var(--primary-color))';
+      : c === 'MESSAGE' ? 'var(--smhi-alert-message, var(--primary-color))'
+      : 'var(--secondary-text-color)';
     return {
       color: accentVar,
       fillColor: accentVar,
@@ -1273,39 +1375,27 @@ class SmhiAlertCard extends LitElement {
     };
   }
 
-  _geoSignature(geometry) {
-    try {
-      if (!geometry || typeof geometry !== 'object') return '';
-      const t = geometry.type || '';
-      if (t === 'FeatureCollection') return `FC:${(geometry.features || []).length}`;
-      if (t === 'Feature') return `F:${geometry.geometry?.type || ''}`;
-      if (Array.isArray(geometry.coordinates)) return `${t}:${geometry.coordinates.length}`;
-      return String(t);
-    } catch (e) {
-      return '';
+  async _ensureLeafletAndRenderMap(key, containerEl, geometry, code, current) {
+    let entry = this._maps.get(key);
+    // Timer and language changes keep the same immutable HA geometry object.
+    if (entry?.geometry === geometry && entry?.code === code) return;
+    // Compare coordinates, not only the feature's type or number of points.
+    const sig = JSON.stringify([code, geometry]);
+    const statusEl = this.renderRoot.querySelector('#smhi-alert-map-status-' + this._sanitizeDomId(key));
+    if (entry?.sig === sig) {
+      entry.geometry = geometry;
+      statusEl?.classList.remove('show');
+      return;
     }
-  }
-
-  async _ensureLeafletAndRenderMap(key, containerEl, geometry, code) {
     this._ensureLeafletCssInShadowRoot();
-    const statusEl = this.renderRoot?.querySelector?.(`#smhi-alert-map-status-${this._sanitizeDomId(key)}`);
     if (statusEl) {
       statusEl.textContent = this._t('map_loading_leaflet');
       statusEl.classList.add('show');
     }
     const L = await this._ensureLeaflet();
-    if (!L) return;
+    if (!current()) return;
+    if (!L?.map) throw new Error('Leaflet unavailable');
 
-    const sig = `${this._geoSignature(geometry)}|${String(code || '').toUpperCase()}`;
-    const existing = this._maps.get(key);
-    const containerChanged = existing?.container && existing.container !== containerEl;
-
-    if (existing && containerChanged) {
-      try { existing.map.remove(); } catch (e) {}
-      this._maps.delete(key);
-    }
-
-    let entry = this._maps.get(key);
     if (!entry) {
       const map = L.map(containerEl, {
         zoomControl: this.config?.map_zoom_controls !== false,
@@ -1319,35 +1409,27 @@ class SmhiAlertCard extends LitElement {
         touchZoom: true,
         tap: false,
       });
+      entry = { map, layer: null, sig: '', container: containerEl };
+      this._maps.set(key, entry);
       const tileConfig = this._mapTileConfig();
       L.tileLayer(tileConfig.url, {
         maxZoom: tileConfig.maxZoom,
         attribution: tileConfig.attribution,
         referrerPolicy: MAP_TILE_REFERRER_POLICY,
       }).addTo(map);
-      entry = { map, layer: null, sig: '', container: containerEl };
-      this._maps.set(key, entry);
     }
-
-    if (entry.sig !== sig) {
-      if (statusEl) {
-        statusEl.textContent = this._t('map_rendering');
-        statusEl.classList.add('show');
-      }
-      try { entry.layer?.remove?.(); } catch (e) {}
-      entry.layer = L.geoJSON(geometry, { style: () => this._severityStyle(code) }).addTo(entry.map);
-      entry.sig = sig;
-      try {
-        const bounds = entry.layer.getBounds?.();
-        if (bounds && bounds.isValid && bounds.isValid()) {
-          entry.map.fitBounds(bounds, { padding: [12, 12] });
-        }
-      } catch (e) {}
-    }
+    if (statusEl) statusEl.textContent = this._t('map_rendering');
+    entry.layer?.remove();
+    entry.layer = L.geoJSON(geometry, { style: () => this._severityStyle(code) }).addTo(entry.map);
+    entry.geometry = geometry;
+    entry.code = code;
+    entry.sig = sig;
+    const bounds = entry.layer.getBounds?.();
+    if (bounds?.isValid()) entry.map.fitBounds(bounds, { padding: [12, 12] });
 
     // When a map is created in a newly rendered/expanded container, Leaflet needs a size invalidate.
     requestAnimationFrame(() => {
-      try { entry.map.invalidateSize(); } catch (e) {}
+      if (current()) entry.map.invalidateSize?.();
     });
 
     // Hide loading overlay once we have a map instance.
@@ -1377,28 +1459,27 @@ class SmhiAlertCard extends LitElement {
       } catch (err) {
         // Fallback to classic script tag (may still be blocked by CSP).
         const jsId = 'smhi-alert-leaflet-js';
-        return await new Promise((resolve, reject) => {
-          try {
-            if (window.L && window.L.map) {
-              resolve(window.L);
-              return;
-            }
-            let script = document.getElementById(jsId);
-            if (!script) {
-              script = document.createElement('script');
-              script.id = jsId;
-              script.src = LEAFLET_JS_SRC;
-              script.async = true;
-              document.head.appendChild(script);
-            }
-            script.addEventListener('load', () => resolve(window.L));
-            script.addEventListener('error', () => reject(err || new Error('Failed to load Leaflet')));
-          } catch (e) {
-            reject(err || e);
-          }
+        if (window.L?.map) return window.L;
+        const script = document.createElement('script');
+        script.id = jsId;
+        script.src = LEAFLET_JS_SRC;
+        script.async = true;
+        const loaded = new Promise((resolve, reject) => {
+          script.onload = () => window.L?.map ? resolve(window.L) : reject(err);
+          script.onerror = () => reject(err);
+          document.head.appendChild(script);
         });
+        try {
+          return await this._withTimeout(loaded, 12000, 'Leaflet script timed out');
+        } catch (error) {
+          script.remove();
+          throw error;
+        }
       }
-    })();
+    })().catch(error => {
+      window.__smhiAlertLeafletPromise = null;
+      throw error;
+    });
 
     return window.__smhiAlertLeafletPromise;
   }
@@ -1419,6 +1500,7 @@ class SmhiAlertCard extends LitElement {
       link.id = id;
       link.rel = 'stylesheet';
       link.href = LEAFLET_CSS_HREF;
+      link.onerror = () => link.remove();
       this.renderRoot.appendChild(link);
     } catch (e) {
       // ignore
@@ -1426,28 +1508,45 @@ class SmhiAlertCard extends LitElement {
   }
 
   shouldUpdate(changed) {
-    if (changed.has('config') || changed.has('_actionError')) return true;
-    if (changed.has('hass')) {
-      const stateObj = this.hass.states?.[this.config.entity];
-      const lastUpdate = String(stateObj?.attributes?.last_update || '');
-      const messages = stateObj?.attributes?.messages || [];
-      // Include details/descr to re-render when description text changes
-      const msgKey = JSON.stringify(messages?.map((m) => [m.code, m.area, m.start, m.published, m.details, m.descr]));
-      const combinedKey = `${lastUpdate}|${msgKey}|${this.hass.language}`;
-      if (this._lastKey !== combinedKey) {
-        this._lastKey = combinedKey;
-        return true;
-      }
-      return false;
-    }
-    return true;
+    const state = this.hass?.states?.[this.config?.entity];
+    const current = [state, state?.state, state?.attributes, this.hass?.connected,
+      this.hass?.language, this.hass?.locale?.language, this.hass?.locale?.time_format,
+      this.hass?.locale?.time_zone, this.hass?.config?.time_zone];
+    const previous = this._lastInputs;
+    this._lastInputs = current;
+    // HA replaces a changed entity's state object, unrelated events need no list traversal.
+    return !previous || !changed.has('hass') || changed.size > 1
+      || current.some((value, i) => value !== previous[i]);
   }
 
   _t(key) {
     const lang = (this.hass?.language || 'en').toLowerCase().split('-')[0];
     const dict = {
       en: {
-        no_alerts: 'No alerts',
+        select_source: 'Select an SMHI warning sensor in the card editor.',
+        received: 'Received',
+        no_alerts: 'No alerts for the selected area.',
+        missing: 'Warning sensor not found. Check the selected entity',
+        invalid_source: 'Select an SMHI warning sensor. Check the selected entity',
+        unavailable: 'Warnings cannot be retrieved.',
+        unknown_state: 'Warning status is unknown.',
+        outdated: 'The last check is out of date or the clocks disagree. Check SMHI.',
+        last_known: 'Last known warnings only. Information may be outdated.',
+        partial: 'Incomplete warning data. Some warnings may be missing.',
+        filtered: 'No matches with the selected filters.',
+        hidden: 'Hidden by card filters or limit',
+        show_all: 'Show all',
+        restore_filters: 'Restore filters',
+        source: 'SMHI warnings and notices',
+        checked: 'Last successful check',
+        source_note: 'Updates may be delayed. Check SMHI for current information. The content of this information must not be modified.',
+        open_end: 'Until further notice',
+        elapsed: 'The stated end time has passed. Still listed at the last check.',
+        upcoming: 'Upcoming',
+        ongoing: 'Ongoing',
+        unknown_level: 'Unknown severity',
+        general: 'General information',
+        local: 'Local information',
         invalid_action: 'Invalid or incomplete action. Check the card settings.',
         review_action: 'Review the configured actions in the card editor before enabling them.',
         area: 'Area',
@@ -1467,7 +1566,30 @@ class SmhiAlertCard extends LitElement {
         map_failed: 'Map failed to load (blocked by browser/HA CSP)',
       },
       sv: {
-        no_alerts: 'Inga varningar',
+        select_source: 'Välj en varningssensor från SMHI i kortets redigerare.',
+        received: 'Mottaget',
+        no_alerts: 'Inga varningar för valt område.',
+        missing: 'Varningssensorn hittas inte. Kontrollera vald entitet',
+        invalid_source: 'Välj en varningssensor från SMHI. Kontrollera vald entitet',
+        unavailable: 'Varningar kan inte hämtas.',
+        unknown_state: 'Varningsläget är okänt.',
+        outdated: 'Kontrolltiden är för gammal eller klockorna skiljer sig. Kontrollera läget hos SMHI.',
+        last_known: 'Senast kända varningar visas. Uppgifterna kan vara inaktuella.',
+        partial: 'Ofullständiga uppgifter. Varningar kan saknas.',
+        filtered: 'Inga träffar med valda filter.',
+        hidden: 'Antal dolda av kortets filter eller visningsgräns',
+        show_all: 'Visa alla',
+        restore_filters: 'Återställ filter',
+        source: 'Varningar och meddelanden från SMHI',
+        checked: 'Senast kontrollerat',
+        source_note: 'Uppdateringar kan dröja. Kontrollera aktuellt läge hos SMHI. Denna information får inte modifieras till innehållet.',
+        open_end: 'Tills vidare',
+        elapsed: 'Angiven sluttid har passerat. Varningen fanns kvar vid senaste kontrollen.',
+        upcoming: 'Kommande',
+        ongoing: 'Pågående',
+        unknown_level: 'Okänd nivå',
+        general: 'Gemensam information',
+        local: 'Lokal information',
         invalid_action: 'Ogiltig eller ofullständig åtgärd. Kontrollera kortets inställningar.',
         review_action: 'Granska och godkänn åtgärderna i kortets redigerare innan de kan köras.',
         area: 'Område',
@@ -1548,7 +1670,8 @@ class SmhiAlertCard extends LitElement {
 
   static getStubConfig(hass, entities) {
     return {
-      entity: entities.find((e) => e.startsWith('sensor.')) || '',
+      entity: entities.find(id => id.startsWith('sensor.') && hass?.states?.[id]?.attributes?.source_kind === ALERT_SOURCE)
+        || entities.find(id => id.startsWith('sensor.') && isLegacyAlertSource(hass?.states?.[id]?.attributes)) || '',
       title: '',
       show_header: true,
       show_empty_message: true,
@@ -1719,8 +1842,10 @@ class SmhiAlertCardEditor extends LitElement {
     const schemaActions = schema.filter(s => actionFields.includes(s.name));
 
     const mapHint = {
-      title: 'Note: Requires an integration setting',
-      text: 'For “Show map (geometry)” to work, enable “Include geometry (map polygons)” in the SMHI Alerts integration (Settings → Devices & Services → SMHI Alerts → Configure).',
+      title: lang.startsWith('sv') ? 'Kartor och integritet' : 'Maps and privacy',
+      text: lang.startsWith('sv')
+        ? 'Aktivera geometri i integrationen. Karttjänsten kan se din IP-adress och kartans utsnitt. Använd en lokal karttjänst om du vill undvika detta. Ange inga hemligheter i adressen.'
+        : 'Enable geometry in the integration. The tile provider can see your IP and map area. Use a local provider to avoid this. Keep secrets out of the URL.',
     };
 
     // Keep original schema order, but insert the hint directly below "show_map"
@@ -2341,6 +2466,15 @@ class SmhiForecastCard extends LitElement {
     super.disconnectedCallback();
   }
 
+  _freshSnowForecast(attrs, now) {
+    const timestamp = value => typeof value === 'string'
+      && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:\d{2})$/.test(value)
+      ? Date.parse(value) : NaN;
+    const created = timestamp(attrs.created_time);
+    const expires = attrs.expires_at === undefined ? created + 2 * 3600000 : timestamp(attrs.expires_at);
+    return created <= now + 15 * 60000 && now < expires && now < created + 2 * 3600000;
+  }
+
   _forecastToggled = (event) => { this._forecastOpen = event.target.open; };
 
   getCardSize() { return 5; }
@@ -2512,6 +2646,7 @@ class SmhiThunderCard extends SmhiForecastCard {
       || attrs.probability_unit !== '%'
       || (state.state !== 'unknown' && this._thunderPercent(state.state) === null)) return null;
     const now = this._thunderNow();
+    if (!this._freshSnowForecast(attrs, now)) return null;
     const current = this._thunderPoint(attrs.current, now);
     // Unknown at the nearest forecast time must not be replaced with a later value.
     if (current && state.state === 'unknown') current.probability = null;
@@ -2617,6 +2752,7 @@ class SmhiWinterCard extends SmhiForecastCard {
     if (!state || attrs?.source_kind !== 'local_winter_forecast'
       || state.state === 'unavailable' || !state.state) return null;
     const now = this._winterNow();
+    if (!this._freshSnowForecast(attrs, now)) return null;
     const current = this._winterPoint(attrs.current, now);
     const seen = new Set();
     const forecast = (Array.isArray(attrs.forecast) ? attrs.forecast : [])

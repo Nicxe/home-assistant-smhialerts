@@ -18,4 +18,4 @@ jobs:
       github.actor == 'dependabot[bot]' &&
       github.event.pull_request.user.login == 'dependabot[bot]' &&
       github.event.pull_request.head.repo.full_name == github.repository
-    uses: nicxe/.github/.github/workflows/reusable-dependabot-automerge.yml@main
+    uses: nicxe/.github/.github/workflows/reusable-dependabot-automerge.yml@688fc7a21cfe464929b6e238374aab544c149c17

@@ -57,7 +57,11 @@ body:
       value: |
         ### Logs and diagnostics
 
-        For integration issues, enable debug logging before sharing logs.
+        For integration issues, share only the reviewed data section of the integration diagnostics.
+        Home Assistant adds other sections such as setup_times that can include internal IDs.
+        Remove coordinates, locations, names, entity and installation IDs, tokens, private URLs,
+        map provider keys, query strings and geometry from all logs, screenshots and YAML.
+        Share only the relevant excerpt. Never upload a backup or your full configuration.
         For card issues, include your card configuration and browser console errors.
 
   - type: textarea

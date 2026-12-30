@@ -102,7 +102,8 @@ async def setup_entry(hass, *, enabled=True, extra=None):
     )
     entry.add_to_hass(hass)
     assert await hass.config_entries.async_setup(entry.entry_id)
-    await hass.async_block_till_done()
+    # Optional forecasts start in background tasks after warnings are ready.
+    await hass.async_block_till_done(wait_background_tasks=True)
     return entry
 
 

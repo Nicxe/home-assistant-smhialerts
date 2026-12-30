@@ -383,3 +383,15 @@ assert.match(formatted, /7:00/);
 assert.doesNotMatch(formatted, /19:00/);
 Intl.DateTimeFormat = nativeDateTimeFormat;
 """)
+
+
+def test_thunder_expiry_even_if_ha_stops_updating() -> None:
+    run_card("""
+const attrs = card.hass.states['sensor.thunder'].attributes;
+attrs.expires_at = '2026-09-04T10:30:00Z';
+assert.equal(card._thunderData(), null);
+delete attrs.expires_at;
+card._thunderNow = () => Date.parse('2026-09-04T12:00:00Z');
+assert.equal(card._thunderData(), null);
+assert.doesNotMatch(output(card.render()), /24 %/);
+""")
