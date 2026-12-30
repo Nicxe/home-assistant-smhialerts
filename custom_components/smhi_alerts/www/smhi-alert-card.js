@@ -75,11 +75,23 @@ const normalizeMapTileConfig = (config) => {
   return config;
 };
 
+function isEmptyObject(value) {
+  return value !== null && typeof value === 'object' && !Array.isArray(value) && !Object.keys(value).length;
+}
+
+// Home Assistant's action editor may emit target: {} for a targetless action.
+function withoutEmptyTarget(action) {
+  if (!isEmptyObject(action?.target)) return action;
+  const {target, ...rest} = action;
+  return rest;
+}
+
 class SmhiAlertCard extends LitElement {
   static properties = {
     hass: {},
     config: {},
     _expanded: {},
+    _actionError: {state: true},
   };
 
   static styles = css`
@@ -355,6 +367,13 @@ class SmhiAlertCard extends LitElement {
       padding: 8px var(--smhi-alert-outer-padding, 0px);
     }
 
+    .warning-status {
+      padding: 6px var(--smhi-alert-outer-padding, 0px);
+      overflow-wrap: anywhere;
+      line-height: 1.4;
+      font-weight: 600;
+    }
+
     /* Editor-only controls */
     .meta-fields { margin: 12px 0; padding: 0 12px; }
     .meta-row { display: grid; grid-template-columns: 1fr auto auto; align-items: center; gap: 8px; padding: 6px 0; }
@@ -372,9 +391,7 @@ class SmhiAlertCard extends LitElement {
 
   disconnectedCallback() {
     super.disconnectedCallback();
-    // Rensa timers för att undvika minnesläckor
-    clearTimeout(this._holdTimer);
-    clearTimeout(this._tapTimer);
+    this._cancelActions();
     this._clearMaps();
   }
 
@@ -401,6 +418,8 @@ class SmhiAlertCard extends LitElement {
         || this.config.map_tile_max_zoom !== normalized.map_tile_max_zoom
       );
     if (tileConfigChanged) this._clearMaps();
+    this._cancelActions();
+    this._actionError = null;
     this.config = normalized;
     this._expanded = {};
   }
@@ -548,6 +567,7 @@ class SmhiAlertCard extends LitElement {
 
     return html`
       <ha-card .header=${header}>
+        ${this._actionError ? html`<div class="warning-status" role="alert">${t(this._actionError)}</div>` : ''}
         ${messages.length === 0
           ? (this._showEmptyMessage()
             ? html`<div class="empty">${t('no_alerts')}</div>`
@@ -638,6 +658,7 @@ class SmhiAlertCard extends LitElement {
       return html`
         <div
           class="map-wrap"
+          @keydown=${(e) => e.stopPropagation()}
           @pointerdown=${(e) => e.stopPropagation()}
           @pointerup=${(e) => e.stopPropagation()}
           @click=${(e) => e.stopPropagation()}
@@ -751,7 +772,10 @@ class SmhiAlertCard extends LitElement {
         role="button"
         tabindex="0"
         aria-label="${item.area || ''}"
-        @pointerdown=${(e) => this._onPointerDown(e)}
+        @pointerdown=${(e) => this._onPointerDown(e, item)}
+        @pointercancel=${() => this._cancelActions()}
+        @pointerleave=${() => this._cancelPress()}
+        @pointermove=${(e) => { if (this._moved(e)) this._cancelPress(); }}
         @pointerup=${(e) => this._onPointerUp(e, item)}
         @keydown=${(e) => this._onKeydown(e, item)}
       >
@@ -771,7 +795,7 @@ class SmhiAlertCard extends LitElement {
                   @pointerdown=${(e) => e.stopPropagation()}
                   @pointerup=${(e) => e.stopPropagation()}
                   @keydown=${(e) => {
-                    if (e.key === 'Enter' || e.key === ' ') {
+                    if (!e.repeat && (e.key === 'Enter' || e.key === ' ')) {
                       e.preventDefault();
                       this._toggleDetails(e, item, idx);
                     }
@@ -956,45 +980,141 @@ class SmhiAlertCard extends LitElement {
     this._expanded = { ...this._expanded, [key]: !this._expanded[key] };
   }
 
-  _onPointerDown(e) {
-    if (e.button !== 0) return; // left click only
+  _cancelPress() {
     clearTimeout(this._holdTimer);
-    this._holdFired = false;
-    this._holdTimer = setTimeout(() => {
-      this._holdFired = true;
-      // we don't know item here; handled on pointerup
-    }, 500);
+    this._press = null;
+  }
+
+  _cancelActions() {
+    this._cancelPress();
+    clearTimeout(this._tapTimer);
+    this._pendingTap = null;
+  }
+
+  _moved(e) {
+    return this._press && Math.hypot(e.clientX - this._press.x, e.clientY - this._press.y) > 10;
+  }
+
+  _onPointerDown(e, item) {
+    if (e.button !== 0 || e.isPrimary === false) {
+      this._cancelActions();
+      return;
+    }
+    const double = this._pendingTap === item;
+    this._cancelActions();
+    const press = {id: e.pointerId, item, x: e.clientX, y: e.clientY, double, held: false};
+    this._press = press;
+    this._holdTimer = setTimeout(() => { press.held = true; }, 500);
   }
 
   _onPointerUp(e, item) {
-    if (e.button !== 0) return;
-    clearTimeout(this._holdTimer);
-    if (this._holdFired) {
-      this._runAction(this.config?.hold_action || this.config?.tap_action || { action: 'more-info' }, item);
+    const press = this._press;
+    const moved = this._moved(e);
+    this._cancelPress();
+    if (!press || moved || e.button !== 0 || e.pointerId !== press.id || press.item !== item) return;
+    if (press.held || press.double) {
+      this._gesture(press.held ? 'hold' : 'double_tap');
       return;
     }
-    const now = Date.now();
-    if (this._lastTap && now - this._lastTap < 250) {
-      this._lastTap = 0;
-      this._runAction(this.config?.double_tap_action || this.config?.tap_action || { action: 'more-info' }, item);
-    } else {
-      this._lastTap = now;
-      clearTimeout(this._tapTimer);
-      this._tapTimer = setTimeout(() => {
-        // if no double tap happened
-        if (this._lastTap && Date.now() - this._lastTap >= 250) {
-          this._lastTap = 0;
-          this._runAction(this.config?.tap_action || { action: 'more-info' }, item);
-        }
-      }, 260);
-    }
+    this._pendingTap = item;
+    this._tapTimer = setTimeout(() => {
+      this._pendingTap = null;
+      this._gesture('tap');
+    }, 250);
   }
 
-  _onKeydown(e, item) {
-    if (e.key === 'Enter' || e.key === ' ') {
-      e.preventDefault();
-      this._runAction(this.config?.tap_action || { action: 'more-info' }, item);
+  _onKeydown(e) {
+    if (e.key === 'Escape') this._cancelActions();
+    if (e.key !== 'Enter' && e.key !== ' ') return;
+    e.preventDefault();
+    if (e.repeat) return;
+    this._cancelActions();
+    this._gesture('tap');
+  }
+
+  _gesture(gesture) {
+    const action = this.config[gesture + '_action'] ?? this.config.tap_action ?? {action: 'more-info'};
+    // Older editors saved {} for more-info. It must not inherit a tap service.
+    this._runAction(isEmptyObject(action) ? {action: 'more-info'} : action, gesture);
+  }
+
+  _validServiceAction(action) {
+    const modern = action.action === 'perform-action';
+    const name = modern ? action.perform_action : action.service;
+    if (typeof name !== 'string' || !/^[a-z0-9_]+\.[a-z0-9_]+$/.test(name)
+      || (modern ? action.service : action.perform_action) !== undefined
+      || (action.data !== undefined && action.service_data !== undefined)) return false;
+    const [domain, service] = name.split('.');
+    const definition = this.hass.services?.[domain]?.[service];
+    if (!definition) return false;
+    const record = value => value && typeof value === 'object' && !Array.isArray(value);
+    const data = action.data !== undefined ? action.data : action.service_data;
+    if (data !== undefined && !record(data)) return false;
+    const targetKeys = ['entity_id', 'device_id', 'area_id', 'floor_id', 'label_id'];
+    const validIds = ids => (Array.isArray(ids) ? ids.length > 0 && ids.every(id => typeof id === 'string' && id.trim())
+      : typeof ids === 'string' && ids.trim());
+    const target = action.target;
+    if (target !== undefined && (!record(target) || !Object.keys(target).length
+      || !Object.entries(target).every(([key, ids]) => targetKeys.includes(key) && validIds(ids)))) return false;
+    const embedded = targetKeys.filter(key => data && Object.hasOwn(data, key));
+    if (definition.target && !target && !embedded.length) return false;
+    if (!embedded.every(key => validIds(data[key]))) return false;
+    // HA merges target into service data. Never overwrite or broaden a saved destination.
+    if (target && embedded.length && (embedded.length !== Object.keys(target).length
+      || embedded.some(key => JSON.stringify(data[key]) !== JSON.stringify(target[key])))) return false;
+    return Object.entries(definition.fields || {}).every(([key, field]) =>
+      !field.required || data?.[key] != null || target?.[key] != null);
+  }
+
+  _runAction(action, gesture = 'tap') {
+    this._actionError = null;
+    const invalid = () => { this._actionError = 'invalid_action'; };
+    if (!action || typeof action !== 'object') return invalid();
+    const confirmation = action.confirmation;
+    if (confirmation !== undefined && typeof confirmation !== 'boolean'
+      && (!confirmation || typeof confirmation !== 'object' || Array.isArray(confirmation)
+        || (confirmation.exemptions !== undefined && (!Array.isArray(confirmation.exemptions)
+          || !confirmation.exemptions.every(item => typeof item?.user === 'string' && item.user))))) return invalid();
+    switch (action.action) {
+      case 'none': return;
+      case 'more-info': break;
+      case 'navigate':
+      case 'url': {
+        const navigate = action.action === 'navigate';
+        const path = navigate ? action.navigation_path : action.url_path;
+        if (typeof path !== 'string' || !path.trim()) return invalid();
+        let url;
+        try { url = new URL(path, window.location.href); } catch { return invalid(); }
+        const sameOrigin = url.origin === window.location.origin;
+        if (url.username || url.password || !['https:', 'http:'].includes(url.protocol)) {
+          return invalid();
+        }
+        if (navigate) {
+          if (!sameOrigin) return invalid();
+          break;
+        }
+        // HA's URL action currently uses window.open without isolation. Confirm before opening our own link.
+        if (confirmation && !confirmation.exemptions?.some(item => item.user === this.hass.user?.id)
+          && !window.confirm([confirmation.title, confirmation.text, url.href].filter(Boolean).join('\n'))) return;
+        window.open(url.href, '_blank', 'noopener,noreferrer');
+        return;
+      }
+      case 'perform-action':
+      case 'call-service':
+        if (action.action === 'perform-action' && this.config.actions_reviewed !== true) {
+          this._actionError = 'review_action';
+          return;
+        }
+        action = withoutEmptyTarget(action);
+        if (!this._validServiceAction(action)) return invalid();
+        break;
+      default: return invalid();
     }
+    // Send the whole action once. HA owns confirmation (including exemptions), target and service data.
+    const config = {entity: this.config.entity, [gesture + '_action']: action};
+    this.dispatchEvent(new CustomEvent('hass-action', {
+      bubbles: true, composed: true, detail: {config, action: gesture},
+    }));
   }
 
   _alertKey(item, idx) {
@@ -1306,7 +1426,7 @@ class SmhiAlertCard extends LitElement {
   }
 
   shouldUpdate(changed) {
-    if (changed.has('config')) return true;
+    if (changed.has('config') || changed.has('_actionError')) return true;
     if (changed.has('hass')) {
       const stateObj = this.hass.states?.[this.config.entity];
       const lastUpdate = String(stateObj?.attributes?.last_update || '');
@@ -1328,6 +1448,8 @@ class SmhiAlertCard extends LitElement {
     const dict = {
       en: {
         no_alerts: 'No alerts',
+        invalid_action: 'Invalid or incomplete action. Check the card settings.',
+        review_action: 'Review the configured actions in the card editor before enabling them.',
         area: 'Area',
         type: 'Type',
         level: 'Level',
@@ -1346,6 +1468,8 @@ class SmhiAlertCard extends LitElement {
       },
       sv: {
         no_alerts: 'Inga varningar',
+        invalid_action: 'Ogiltig eller ofullständig åtgärd. Kontrollera kortets inställningar.',
+        review_action: 'Granska och godkänn åtgärderna i kortets redigerare innan de kan köras.',
         area: 'Område',
         type: 'Typ',
         level: 'Nivå',
@@ -1497,6 +1621,7 @@ class SmhiAlertCardEditor extends LitElement {
           { value: 'day_month_time_year', label: '14 January 2026 13:00' },
         ];
     const dateFormatLabel = lang.startsWith('sv') ? 'Datumformat' : 'Date format';
+    const actionSelector = {ui_action: {actions: ['none', 'more-info', 'navigate', 'url', 'perform-action']}};
     const schema = [
       { name: 'entity', label: 'Entity', required: true, selector: { entity: { domain: 'sensor' } } },
       { name: 'title', label: 'Title', selector: { text: {} } },
@@ -1535,9 +1660,12 @@ class SmhiAlertCardEditor extends LitElement {
       { name: 'filter_areas', label: 'Filter areas (comma-separated)', selector: { text: {} } },
       // No explicit collapse or show_text; details are inferred by divider & per-meta toggles
       // actions (use ui_action selector for full UI in editor)
-      { name: 'tap_action', label: 'Tap action', selector: { ui_action: {} } },
-      { name: 'double_tap_action', label: 'Double tap action', selector: { ui_action: {} } },
-      { name: 'hold_action', label: 'Hold action', selector: { ui_action: {} } },
+      { name: 'tap_action', label: 'Tap action', selector: actionSelector },
+      { name: 'double_tap_action', label: 'Double tap action', selector: actionSelector },
+      { name: 'hold_action', label: 'Hold action', selector: actionSelector },
+      { name: 'actions_reviewed', label: lang.startsWith('sv')
+        ? 'Jag har granskat åtgärder och mål. Aktivera perform-action för det här kortet.'
+        : 'I reviewed the actions and targets. Enable perform-action for this card.', selector: {boolean: {}} },
     ];
 
     const data = {
@@ -1567,6 +1695,7 @@ class SmhiAlertCardEditor extends LitElement {
       show_published: this._config.show_published !== undefined ? this._config.show_published : true,
       show_period: this._config.show_period !== undefined ? this._config.show_period : true,
       show_text: this._config.show_text !== undefined ? this._config.show_text : (this._config.show_details !== undefined ? this._config.show_details : true),
+      actions_reviewed: this._config.actions_reviewed === true,
       tap_action: this._config.tap_action || {},
       double_tap_action: this._config.double_tap_action || {},
       hold_action: this._config.hold_action || {},
@@ -1585,8 +1714,9 @@ class SmhiAlertCardEditor extends LitElement {
     if (!currentOrder.includes('map')) currentOrder.push('map');
     const filledOrder = [...currentOrder, ...allowedWithSpecial.filter((k) => !currentOrder.includes(k))];
 
-    const schemaTop = schema.filter((s) => !['tap_action','double_tap_action','hold_action'].includes(s.name));
-    const schemaActions = schema.filter((s) => ['tap_action','double_tap_action','hold_action'].includes(s.name));
+    const actionFields = ['tap_action', 'double_tap_action', 'hold_action', 'actions_reviewed'];
+    const schemaTop = schema.filter(s => !actionFields.includes(s.name));
+    const schemaActions = schema.filter(s => actionFields.includes(s.name));
 
     const mapHint = {
       title: 'Note: Requires an integration setting',
@@ -1690,6 +1820,16 @@ class SmhiAlertCardEditor extends LitElement {
     if (!this._config || !this.hass) return;
     const value = ev.detail?.value || {};
     const next = { ...this._config, ...value };
+    for (const key of ['tap_action', 'double_tap_action', 'hold_action']) {
+      // Preserve saved empty gestures and ignore placeholders from an unrelated form edit.
+      if (isEmptyObject(next[key])) {
+        if (this._config[key]) next[key] = this._config[key];
+        else delete next[key];
+      }
+      if (JSON.stringify(withoutEmptyTarget(this._config[key])) !== JSON.stringify(withoutEmptyTarget(next[key]))) {
+        next.actions_reviewed = false;
+      }
+    }
     // normalize filter_areas from comma-separated string
     if (typeof next.filter_areas === 'string') {
       next.filter_areas = next.filter_areas
@@ -2827,40 +2967,3 @@ window.customCards.push(
   { type: 'smhi-analysis-card', name: 'SMHI Analysis Card', preview: true,
     description: 'Past local MESAN precipitation and snow amount change with 24 hours of analysis history.' },
 );
-
-
-// Actions support
-SmhiAlertCard.prototype._onRowAction = function (e, item) {
-  // Only trigger card action when clicking outside the toggle link
-  const tag = (e.composedPath?.()[0]?.tagName || '').toLowerCase();
-  if (tag === 'ha-markdown' || (e.target && e.target.classList && e.target.classList.contains('details-toggle'))) {
-    return;
-  }
-  const action = this.config?.tap_action || { action: 'more-info' };
-  this._runAction(action, item);
-};
-
-SmhiAlertCard.prototype._runAction = function (action, item) {
-  const a = action?.action || 'more-info';
-  if (a === 'none') return;
-  if (a === 'more-info') {
-    const ev = new CustomEvent('hass-more-info', { bubbles: true, composed: true, detail: { entityId: this.config.entity } });
-    this.dispatchEvent(ev);
-    return;
-  }
-  if (a === 'navigate' && action.navigation_path) {
-    history.pushState(null, '', action.navigation_path);
-    const ev = new Event('location-changed', { bubbles: true, composed: true });
-    this.dispatchEvent(ev);
-    return;
-  }
-  if (a === 'url' && action.url_path) {
-    window.open(action.url_path, '_blank');
-    return;
-  }
-  if (a === 'call-service' && action.service) {
-    const [domain, service] = action.service.split('.');
-    this.hass.callService(domain, service, action.service_data || {});
-    return;
-  }
-};
