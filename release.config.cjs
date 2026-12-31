@@ -1,9 +1,22 @@
-const config = require("@nicxe/semantic-release-config")({
+const createConfig = require("@nicxe/semantic-release-config");
+const sharedOptions = {
   componentDir: "custom_components/smhi_alerts",
   manifestPath: "custom_components/smhi_alerts/manifest.json",
   projectName: "SMHI Weather Warnings & Alerts",
-  repoSlug: "Nicxe/home-assistant-smhialerts"
-});
+  repoSlug: "Nicxe/home-assistant-smhialerts",
+  notifyIssues: false,
+};
+const config = createConfig(sharedOptions);
+const notes = "@semantic-release/release-notes-generator";
+const index = config.plugins.findIndex(([name]) => name === notes);
+config.plugins[index] = ["./.github/scripts/release-notes.cjs", {
+  repo: sharedOptions.repoSlug,
+  // Exclusive boundary for the compact format across beta and stable releases.
+  since: "7330974389d0f38afd71e495d3b20efb72855f44",
+  locales: { "the integration": "custom_components/smhi_alerts/translations" },
+  createOptions: compactNotes => createConfig({ ...sharedOptions, compactNotes })
+    .plugins.find(([name]) => name === notes)[1]
+}];
 
 const githubPlugin = config.plugins.find(
   (plugin) => Array.isArray(plugin) && plugin[0] === "@semantic-release/github"
