@@ -25,6 +25,20 @@ test('only the exact same-repository promotion can supply the introduction', () 
   assert.deepEqual(closingIssues('fix: Correct data\n\nRefs #12', repo), []);
 });
 
+test('editorial comments are removed without changing surrounding Markdown', () => {
+  const { repo } = options;
+  const read = text => editorialFor([{
+    merged_at: '2026-12-31', merge_commit_sha: 'sha',
+    base: { ref: 'main', repo: { full_name: repo } }, head: { ref: 'beta', repo: { full_name: repo } },
+    body: `<!-- release-editorial:start -->\n${text}\n<!-- release-editorial:end -->`
+  }], repo, 'main', 'sha');
+  assert.equal(read('<!-- prompt -->\n**Keep<!-- hidden\ntext --> this**'), '**Keep this**');
+  assert.equal(read('<!-- one -->\n<!-- two -->'), '');
+  assert.throws(() => read('Before <!-- unfinished'), /Invalid release editorial/);
+  assert.throws(() => read('<!-- outer <!-- inner --> -->'), /Invalid release editorial/);
+  assert.throws(() => read('<!<!-- prompt -->--'), /Invalid release editorial/);
+});
+
 test('release notes keep old entries and separate new credits from resolved issues', async t => {
   const cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'ha-notes-'));
   t.after(() => fs.rmSync(cwd, { recursive: true, force: true }));
