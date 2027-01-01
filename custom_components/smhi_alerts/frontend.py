@@ -23,8 +23,8 @@ from homeassistant.util.file import WriteError, write_utf8_file
 from .const import (
     CARD_BASE_URL,
     CARD_FILENAME,
+    CARD_PUBLIC_FILES,
     CARD_RESOURCE_URLS,
-    CARD_SIDECAR_SUFFIXES,
     CARD_WWW_DIR,
     DOMAIN,
     FRONTEND_DATA_COMPONENT_LISTENER,
@@ -45,16 +45,12 @@ def _bundled_www_dir_path() -> Path:
 
 
 def _bundled_assets() -> list[Path]:
-    """Return bundled card file and all supported sidecar assets."""
+    """Publish only explicitly reviewed regular files, never an adjacent export."""
     directory = _bundled_www_dir_path()
-    assets: list[Path] = []
-    for candidate in directory.iterdir():
-        if not candidate.is_file():
-            continue
-        if candidate.name == CARD_FILENAME or (
-            candidate.suffix.lower() in CARD_SIDECAR_SUFFIXES
-        ):
-            assets.append(candidate)
+    assets = [directory / name for name in CARD_PUBLIC_FILES]
+    for candidate in assets:
+        if candidate.is_symlink() or not candidate.is_file():
+            raise FileNotFoundError(candidate)
     return sorted(assets, key=lambda path: path.name)
 
 
@@ -85,6 +81,8 @@ def _sync_assets(target_dir: Path) -> None:
     target_dir.mkdir(parents=True, exist_ok=True)
     for source in sources:
         target = target_dir / source.name
+        if target.is_symlink():
+            raise OSError("Refusing to overwrite a linked card asset")
         content = source.read_bytes()
         if target.is_file() and target.read_bytes() == content:
             continue

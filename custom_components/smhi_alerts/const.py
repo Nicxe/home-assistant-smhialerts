@@ -11,7 +11,15 @@ CARD_RESOURCE_URLS = (
     f"/local/{CARD_FILENAME}",
     f"/{DOMAIN}-static/{CARD_FILENAME}",
 )
-CARD_SIDECAR_SUFFIXES = (".svg", ".png", ".jpg", ".jpeg", ".webp", ".gif")
+CARD_PUBLIC_FILES = (
+    CARD_FILENAME,
+    "fire.svg",
+    "orangeWarning.svg",
+    "redWarning.svg",
+    "temperature.svg",
+    "waterShortage.svg",
+    "yellowWarning.svg",
+)
 FRONTEND_DATA_KEY = f"{DOMAIN}_frontend"
 FRONTEND_DATA_COMPONENT_LISTENER = f"{DOMAIN}_component_listener"
 
@@ -25,6 +33,7 @@ CONF_DISTRICT = "district"
 CONF_LANGUAGE = "language"
 CONF_INCLUDE_MESSAGES = "include_messages"
 CONF_INCLUDE_GEOMETRY = "include_geometry"
+CONF_EXPOSE_COORDINATES = "expose_coordinates"
 CONF_EXCLUDED_MESSAGE_TYPES = "excluded_message_types"  # legacy support
 CONF_MESSAGE_TYPES = "message_types"
 CONF_FIRE_RISK_ENABLED = "fire_risk_enabled"

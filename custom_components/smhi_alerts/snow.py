@@ -2,12 +2,17 @@
 
 import asyncio
 from datetime import UTC, datetime, timedelta
-from email.utils import parsedate_to_datetime
-import math
 from typing import Any
 
 from aiohttp import ClientError, ClientSession, ClientTimeout
 from homeassistant.helpers.update_coordinator import UpdateFailed
+
+from .http_utils import (
+    async_read_json,
+    check_limit,
+    check_response,
+    retry_after_seconds,
+)
 
 SNOW_BASE_URL = (
     "https://opendata-download-metfcst.smhi.se/api/category/snow1g/version/1"
@@ -93,8 +98,8 @@ class SmhiSnowClient:
         self._cache_interval = cache_interval
         self._checked_at: datetime | None = None
         self._payload: dict[str, Any] | None = None
-        self._retry_at: datetime | None = None
-        self._lock = asyncio.Lock()
+        self._inflight: asyncio.Task[dict[str, Any]] | None = None
+        self._waiters = 0
 
     def cached_payload(self, now: datetime) -> dict[str, Any]:
         """Validate freshness again when consumers advance locally."""
@@ -102,75 +107,87 @@ class SmhiSnowClient:
         return self._payload
 
     async def async_get_payload(self, now: datetime) -> dict[str, Any]:
-        async with self._lock:
-            if self._retry_at is not None and now < self._retry_at:
-                raise UpdateFailed("SNOW API rate limit is still active")
+        """Share success and failure. Only the last cancellation stops the I/O."""
+        if self._inflight is None:
+            self._inflight = asyncio.create_task(
+                self._async_fetch(now), name="smhi_alerts SNOW"
+            )
+        task = self._inflight
+        self._waiters += 1
+        try:
+            result = await asyncio.shield(task)
+            validate_snow(result, now)
+            return result
+        finally:
+            self._waiters -= 1
+            if not self._waiters:
+                self._inflight = None
+                if not task.done():
+                    task.cancel()
+                    await asyncio.gather(task, return_exceptions=True)
+                elif not task.cancelled():
+                    task.exception()
+
+    async def _async_fetch(self, now: datetime) -> dict[str, Any]:
+        if (
+            self._payload is not None
+            and self._checked_at is not None
+            and timedelta(0) <= now - self._checked_at < self._cache_interval
+        ):
+            return self.cached_payload(now)
+        if self._payload is not None:
+            latest = await self._async_get_json(SNOW_CREATED_TIME_URL, now)
+            latest_created = _timestamp(latest.get("createdTime"))
+            if latest_created is None:
+                raise UpdateFailed("Missing or invalid SNOW forecast creation time")
+            if latest_created == _timestamp(self._payload.get("createdTime")):
+                result = self.cached_payload(now)
+                self._checked_at = now
+                return result
+        payload = await self._async_get_json(self._url, now)
+        validate_snow(payload, now)
+        if self._payload is not None:
+            previous_created = _timestamp(self._payload.get("createdTime"))
             if (
-                self._payload is not None
-                and self._checked_at is not None
-                and timedelta(0) <= now - self._checked_at < self._cache_interval
+                previous_created
+                and _timestamp(payload["createdTime"]) < previous_created
             ):
-                return self.cached_payload(now)
-            if self._payload is not None:
-                latest = await self._async_get_json(SNOW_CREATED_TIME_URL, now)
-                latest_created = _timestamp(latest.get("createdTime"))
-                if latest_created is None:
-                    raise UpdateFailed("Missing or invalid SNOW forecast creation time")
-                if latest_created == _timestamp(self._payload.get("createdTime")):
-                    result = self.cached_payload(now)
-                    self._checked_at = now
-                    return result
-            payload = await self._async_get_json(self._url, now)
-            validate_snow(payload, now)
-            if self._payload is not None:
-                previous_created = _timestamp(self._payload.get("createdTime"))
-                if (
-                    previous_created
-                    and _timestamp(payload["createdTime"]) < previous_created
-                ):
-                    raise UpdateFailed("SNOW API returned an older forecast")
-            self._payload = payload
-            self._checked_at = now
-            return payload
+                raise UpdateFailed("SNOW API returned an older forecast")
+        self._payload = payload
+        self._checked_at = now
+        return payload
 
     async def _async_get_json(self, url: str, now: datetime) -> dict[str, Any]:
         try:
+            check_limit(self._session, "SNOW", now)
             async with self._session.get(
                 url,
                 timeout=ClientTimeout(total=20),
                 headers={"Accept": "application/json"},
             ) as response:
-                if response.status == 429:
-                    self._retry_at = self._retry_time(
-                        response.headers.get("Retry-After"), now
-                    )
-                    raise UpdateFailed("SNOW API rate limit exceeded")
-                if response.status != 200:
-                    raise UpdateFailed(f"SNOW API returned HTTP {response.status}")
-                payload = await response.json()
-        except TimeoutError as err:
-            raise UpdateFailed("Timed out fetching SNOW forecast") from err
-        except ClientError as err:
+                check_response(
+                    self._session,
+                    "SNOW",
+                    response,
+                    now,
+                    SNOW_UPDATE_INTERVAL.total_seconds(),
+                )
+                payload = await async_read_json(response)
+        except TimeoutError:
+            raise UpdateFailed("Timed out fetching SNOW forecast") from None
+        except ClientError:
             # Never include request URLs containing the selected coordinates.
-            raise UpdateFailed("Unable to fetch SNOW forecast") from err
-        except ValueError as err:
-            raise UpdateFailed("Invalid SNOW forecast JSON response") from err
+            raise UpdateFailed("Unable to fetch SNOW forecast") from None
+        except ValueError:
+            raise UpdateFailed("Invalid SNOW forecast JSON response") from None
         if not isinstance(payload, dict):
             raise UpdateFailed("Invalid SNOW forecast response")
         return payload
 
     @staticmethod
     def _retry_time(value: str | None, now: datetime) -> datetime:
-        try:
-            seconds = float(value)
-            if math.isfinite(seconds):
-                return now + timedelta(seconds=max(1, min(seconds, 86400)))
-        except (TypeError, ValueError):
-            pass
-        try:
-            retry_at = parsedate_to_datetime(value)
-            if retry_at.tzinfo is None:
-                retry_at = retry_at.replace(tzinfo=UTC)
-            return max(now + timedelta(seconds=1), retry_at)
-        except (TypeError, ValueError, OverflowError):
-            return now + SNOW_UPDATE_INTERVAL
+        return now + timedelta(
+            seconds=retry_after_seconds(
+                value, now, SNOW_UPDATE_INTERVAL.total_seconds()
+            )
+        )

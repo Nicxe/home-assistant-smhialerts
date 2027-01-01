@@ -12,4 +12,6 @@ combine-as-imports = true
 
 [tool.pytest.ini_options]
 asyncio_mode = "auto"
+# Let Home Assistant install its httpx alias before respx imports httpx.
+addopts = "-p no:respx"
 testpaths = ["custom_components/smhi_alerts/tests"]

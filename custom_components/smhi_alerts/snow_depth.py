@@ -13,6 +13,8 @@ from homeassistant.helpers.event import async_track_point_in_utc_time
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 from homeassistant.util import dt as dt_util
 
+from .http_utils import async_read_json, check_limit, check_response
+
 _LOGGER = logging.getLogger(__name__)
 
 SNOW_DEPTH_BASE_URL = "https://opendata-download-metobs.smhi.se/api/version/latest"
@@ -68,18 +70,18 @@ def _source_url(station_id: str, parameter: str) -> str:
 
 async def _async_json(session: ClientSession, url: str) -> dict[str, Any]:
     try:
+        check_limit(session, "Snow depth", dt_util.utcnow())
         async with session.get(
             url, timeout=ClientTimeout(total=20), headers={"Accept": "application/json"}
         ) as response:
-            if response.status != 200:
-                raise UpdateFailed(f"Snow depth API returned HTTP {response.status}")
-            payload = await response.json()
-    except TimeoutError as err:
-        raise UpdateFailed("Timed out fetching snow depth observations") from err
-    except ClientError as err:
-        raise UpdateFailed("Unable to fetch snow depth observations") from err
-    except ValueError as err:
-        raise UpdateFailed("Invalid snow depth JSON response") from err
+            check_response(session, "Snow depth", response, dt_util.utcnow(), 900)
+            payload = await async_read_json(response)
+    except TimeoutError:
+        raise UpdateFailed("Timed out fetching snow depth observations") from None
+    except ClientError:
+        raise UpdateFailed("Unable to fetch snow depth observations") from None
+    except ValueError:
+        raise UpdateFailed("Invalid snow depth JSON response") from None
     if not isinstance(payload, dict):
         raise UpdateFailed("Invalid snow depth response")
     return payload

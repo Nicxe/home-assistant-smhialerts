@@ -61,6 +61,7 @@ class WinterData(TypedDict):
     """Bounded upcoming point forecasts and source metadata."""
 
     created_time: str
+    expires_at: str
     reference_time: str | None
     current: WinterForecastPoint
     forecast: list[WinterForecastPoint]
@@ -149,6 +150,7 @@ def parse_winter(payload: Any, now: datetime) -> WinterData:
     latitude, longitude = _grid_point(payload)
     return {
         "created_time": created.isoformat(),
+        "expires_at": (created + SNOW_MAX_AGE).isoformat(),
         "reference_time": reference.isoformat() if reference else None,
         "current": forecast[0],
         "forecast": forecast,

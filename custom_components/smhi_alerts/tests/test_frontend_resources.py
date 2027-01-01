@@ -172,3 +172,21 @@ async def test_yaml_resource_list_remains_user_managed(hass, www):
 
     assert collection.async_items() == [item]
     assert (www / "smhi_alerts" / "smhi-alert-card.js").is_file()
+
+
+def test_public_asset_allowlist(tmp_path, monkeypatch):
+    """An adjacent image, export or symlink must not become a public asset."""
+    from custom_components.smhi_alerts import frontend
+
+    bundle = tmp_path / "bundle"
+    bundle.mkdir()
+    for name in ASSET_NAMES:
+        (bundle / name).write_bytes((BUNDLE / name).read_bytes())
+    monkeypatch.setattr(frontend, "_bundled_www_dir_path", lambda: bundle)
+    extra = bundle / "export.png"
+    extra.write_bytes(b"private")
+    assert {file.name for file in frontend._bundled_assets()} == ASSET_NAMES
+    (bundle / "fire.svg").unlink()
+    (bundle / "fire.svg").symlink_to(extra)
+    with pytest.raises(FileNotFoundError):
+        frontend._bundled_assets()
