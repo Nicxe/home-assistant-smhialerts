@@ -38,6 +38,10 @@ jobs:
         run: |
           ruff check custom_components/smhi_alerts conftest.py .github/scripts
           ruff format --check custom_components/smhi_alerts conftest.py .github/scripts
+      - name: Test release notes and publication notifications
+        run: |
+          npm ci --ignore-scripts --no-audit --no-fund
+          node --test .github/scripts/*.test.cjs
       - name: Test release safeguards in temporary repositories
         run: python -m unittest discover -s .github/scripts
       - name: Test integration and card
